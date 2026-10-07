@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""Build the self-contained R notebook from the sectioned, testable R source."""
+import argparse
+import json
+import shutil
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+NOTEBOOK = ROOT / "figures_and_tables/variant_age_plots.ipynb"
+
+
+def notebook_client(nb, timeout):
+    from nbclient import NotebookClient
+
+    class InstalledRClient(NotebookClient):
+        def create_kernel_manager(self):
+            manager = super().create_kernel_manager()
+            r_binary = shutil.which("R")
+            if not r_binary:
+                raise RuntimeError("R must be installed and on PATH.")
+            # The user's registered ir spec references a removed conda environment.
+            # Override only this manager, using installed R and its IRkernel package.
+            manager.kernel_spec.argv[0] = str(Path(r_binary).resolve())
+            print("Using installed R:", manager.kernel_spec.argv[0])
+            return manager
+
+    return InstalledRClient(nb, timeout=timeout, kernel_name="ir",
+                            resources={"metadata": {"path": str(ROOT)}})
+
+
+def markdown(text):
+    return {"cell_type": "markdown", "metadata": {}, "source": text.splitlines(True)}
+
+
+def code(text):
+    return {"cell_type": "code", "metadata": {}, "execution_count": None, "outputs": [], "source": text.splitlines(True)}
+
+
+def build():
+    cells = [markdown("""# Human variant ages by phyloP
+
+Compare the ages of GWAS, fine-mapped GWAS, fine-mapped eQTL, and colocalizing SNVs, with optional stratification by mammalian conservation. A second figure family compares fine-mapped eQTL ages by absolute TSS distance.
+
+Run all cells in an **R** kernel. Edit the parameters below to change cutoffs; `phylop_cutoffs <- NULL` disables stratification. The default renders unstratified figures and panels for **phyloP ≤ 2.27** and **phyloP > 2.27**. Missing phyloP scores remain in unstratified figures and are counted but omitted from stratified panels.
+
+The supplied executor selects the installed R executable at runtime. From the project root, execute this notebook with `uv run --no-project --with nbclient --with nbformat python analysis/build_variant_age_notebook.py execute`. This runs the saved notebook, including any parameter edits made here; it does not rebuild it from the companion R source.
+
+The two eQTL inputs have identical unique SNV sets, so only fine-mapped eQTLs are displayed. Both GWAS sets are retained because their SNVs differ. These comparisons are descriptive: sets can share variants.
+""")]
+    source = (ROOT / "analysis/variant_age_plots.R").read_text()
+    for section in source.split("# %% ")[1:]:
+        title, body = section.split("\n", 1)
+        cells.extend([markdown("## " + title + "\n"), code(body.strip() + "\n")])
+    cells.extend([
+        markdown("""## Load and audit the inputs
+
+Input intervals and phyloP scores use **GRCh38/hg38, zero-based half-open BED coordinates**. Ages come from **GRCh37/hg19** and are attached through the existing unique liftover and strand-adjusted allele matches. No hg38 coordinate is directly compared with an hg19 Atlas position. The age field is `AgeMedian_Jnt` in generations; Atlas panel priority is Combined, TGP, then SGDP.
+
+The cache contains one score/status for every eligible site in the human input union. Exact keys and SHA-256 fingerprints are checked before plotting. The local historical phyloP table is compared with the new O2 extraction. The [UCSC hg38 Zoonomia track](https://genome.ucsc.edu/cgi-bin/hgTrackUi?db=hg38&g=cons241way) identifies the 241-mammal score source; sampled O2 and local values matched the hg38 API exactly.
+"""),
+        code("data <- load_age_data(input_dir, age_cache, age_summary_path, cache_dir)\ndata$coverage\ncat('Omitted identical sets:', paste(data$dropped, collapse = ', '), '\\n')\ncat('Concordant historical phyloP sites:', data$local_concordance_sites, '\\n')\n"),
+        markdown("""## Render the figures and export source data
+
+Each violin represents a Gaussian kernel density of **log10 age**, scaled to equal maximum width. White dots mark medians and dark bars show interquartile ranges. Axis limits are shared across panels and figure families. Each variant contributes once per set; sample counts are shown for every panel, including empty groups.
+
+TSS bins are `[0,1,000)`, `[1,000,10,000)`, `[10,000,100,000)`, and `[100,000,∞)` bp. A variant can occur in multiple TSS bins when it is associated with multiple genes, but is counted once within each bin. Missing TSS distances are reported separately.
+"""),
+        code("results <- run_variant_age_plots(data, cutoffs = phylop_cutoffs, include_unstratified = include_unstratified, output_dir = output_dir)\nresults$summary$age_distributions\nresults$summary$tss_coverage\n"),
+        code("for (name in names(results$figures)) {\n  cat(name, '\\n')\n  figure <- results$figures[[name]]\n  options(repr.plot.width = figure$width, repr.plot.height = figure$height, repr.plot.res = 110)\n  print(figure$plot)\n}\n"),
+        markdown("""## Rebuilding the annotation cache
+
+Normal reruns read the small local cache and do not contact O2. To refresh upstream inputs:
+
+1. Regenerate allele-aware ages with `analysis/plot_albers_mcvean_variant_ages.py` if the eligible SNV sets change.
+2. Run `analysis/prepare_variant_age_phylop.py prepare` with the input directory, age TSV, and output directory. This creates the union BED and input fingerprints.
+3. Transfer that BED plus the extractor and `analysis/extract_variant_age_phylop.sbatch` through `o2-rsync`; adjust the task scratch path if needed. Check the bridge/shared connection before using O2. Reuse a healthy master; use bridge RPC where available and sequential `o2-ssh`/`o2-rsync` calls otherwise. Do not open fresh SSH connections per chromosome.
+4. Pilot chromosome 22, then run the remaining autosomes with at most four concurrent jobs. The supplied SLURM script uses a container with read-only access to the specified source track. It streams source files without downloading the genome-wide collection.
+5. Transfer the small chromosome TSV/JSON files and run the extractor's `combine` command. The combined manifest verifies target and output fingerprints. The notebook refuses stale input/cache combinations.
+
+PNG/PDF figures, per-variant source tables, coverage, medians/quartiles, cutoff settings, extraction provenance, and R session information are saved under `notebook/results/variant_age_plots/`. Configuration-specific filenames distinguish cutoff choices. The companion R source is embedded here; the notebook does not source it at runtime.
+"""), code("sessionInfo()\n")
+    ])
+    for i, cell in enumerate(cells):
+        cell["id"] = f"variant-age-{i:02}"
+    nb = {"cells": cells, "metadata": {"kernelspec": {"display_name": "R", "language": "R", "name": "ir"},
+        "language_info": {"name": "R", "file_extension": ".r", "mimetype": "text/x-r-source", "pygments_lexer": "r"}},
+        "nbformat": 4, "nbformat_minor": 5}
+    NOTEBOOK.write_text(json.dumps(nb, indent=1, ensure_ascii=False) + "\n")
+    print(NOTEBOOK)
+
+
+def execute():
+    import nbformat
+    nb = nbformat.read(NOTEBOOK, as_version=4)
+    notebook_client(nb, 600).execute()
+    nbformat.write(nb, NOTEBOOK)
+    errors = [out for cell in nb.cells if cell.cell_type == "code" for out in cell.outputs if out.output_type == "error"]
+    if errors:
+        raise RuntimeError(errors)
+    print("Executed fresh R kernel:", NOTEBOOK)
+
+
+def validate():
+    import nbformat
+    from jupyter_client.kernelspec import KernelSpecManager
+    nb = nbformat.read(NOTEBOOK, as_version=4)
+    nbformat.validate(nb)
+    kernel = KernelSpecManager().get_kernel_spec("ir")
+    print("Valid notebook schema; R kernel:", kernel.argv[0])
+
+
+def check_runtime():
+    import nbformat
+    nb = nbformat.read(NOTEBOOK, as_version=4)
+    definition_count = (ROOT / "analysis/variant_age_plots.R").read_text().count("# %% ")
+    definitions = [cell for cell in nb.cells if cell.cell_type == "code"][:definition_count]
+    smoke = nbformat.v4.new_notebook(cells=definitions + [nbformat.v4.new_code_cell(
+        'stopifnot(capabilities("cairo")); print(R.version.string); '
+        'print(sapply(c("data.table", "ggplot2", "jsonlite"), function(p) as.character(packageVersion(p))))')])
+    notebook_client(smoke, 120).execute()
+    for cell in smoke.cells:
+        for output in cell.outputs:
+            if output.output_type == "stream":
+                print(output.text, end="")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("build", "execute", "validate", "check-runtime"))
+    args = parser.parse_args()
+    {"build": build, "execute": execute, "validate": validate, "check-runtime": check_runtime}[args.action]()
