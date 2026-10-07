@@ -40,7 +40,7 @@ def code(text):
 def build():
     cells = [markdown("""# Human variant ages by phyloP
 
-Compare the ages of fine-mapped GWAS, fine-mapped eQTL, and colocalizing SNVs, with optional stratification by mammalian conservation. Additional sections compare three phyloP strata and jointly stratify by phyloP and absolute TSS distance.
+Compare the ages of fine-mapped GWAS, fine-mapped eQTL, and colocalizing SNVs, with optional stratification by mammalian conservation. Every log-age plot is followed immediately by its linear-age counterpart. Additional sections compare three phyloP strata and jointly stratify by phyloP and absolute TSS distance.
 
 Run all cells in an **R** kernel. Edit the parameters below to change cutoffs; `phylop_cutoffs <- NULL` disables stratification. The default renders unstratified figures and panels for **phyloP ≤ 2.27** and **phyloP > 2.27**. Missing phyloP scores remain in unstratified figures and are counted but omitted from stratified panels.
 
@@ -62,7 +62,7 @@ The cache contains one score/status for every eligible site in the human input u
         code("data <- load_age_data(input_dir, age_cache, age_summary_path, cache_dir)\ndata$coverage\ncat('Omitted identical sets:', paste(data$dropped, collapse = ', '), '\\n')\ncat('Concordant historical phyloP sites:', data$local_concordance_sites, '\\n')\n"),
         markdown("""## Render the figures and export source data
 
-Each violin represents a Gaussian kernel density of **log10 age**, scaled to equal maximum width. White dots mark medians and dark bars show interquartile ranges. Axis limits are shared across panels and figure families. Each variant contributes once per set; sample counts are shown for every panel, including empty groups.
+Every figure appears twice: **log age**, followed directly below by **linear age**. Violins use Gaussian kernel densities of log10 age or raw age in generations, respectively, scaled to equal maximum width. White dots mark medians and dark bars show interquartile ranges computed on the corresponding scale. Both versions use the same variants, bins, and colors. The linear axes begin at zero and include the full age range; axis limits are shared across panels and figure families within each scale. Each variant contributes once per set; sample counts are shown for every panel, including empty groups.
 
 TSS bins are `[0,1,000)`, `[1,000,10,000)`, `[10,000,100,000)`, and `[100,000,∞)` bp. A variant can occur in multiple TSS bins when it is associated with multiple genes, but is counted once within each bin. Missing TSS distances are reported separately.
 
@@ -92,7 +92,7 @@ Normal reruns read the small local cache and do not contact O2. To refresh upstr
 4. Pilot chromosome 22, then run the remaining autosomes with at most four concurrent jobs. The supplied SLURM script uses a container with read-only access to the specified source track. It streams source files without downloading the genome-wide collection.
 5. Transfer the small chromosome TSV/JSON files and run the extractor's `combine` command. The combined manifest verifies target and output fingerprints. The notebook refuses stale input/cache combinations.
 
-PNG/PDF figures, per-variant source tables, coverage, medians/quartiles, cutoff settings, extraction provenance, and R session information are saved under `notebook/results/variant_age_plots/`. Configuration-specific filenames distinguish cutoff choices. The companion R source is embedded here; the notebook does not source it at runtime.
+PNG/PDF figures, per-variant source tables, coverage, medians/quartiles, cutoff settings, extraction provenance, and R session information are saved under `notebook/results/variant_age_plots/`. Configuration-specific filenames distinguish cutoff choices; linear-age figures add `_linear` to the filename. The paired figures share one source table and summary. The companion R source is embedded here; the notebook does not source it at runtime.
 """), code("sessionInfo()\n")
     ])
     for i, cell in enumerate(cells):

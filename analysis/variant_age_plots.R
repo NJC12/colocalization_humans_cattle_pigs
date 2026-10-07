@@ -189,50 +189,77 @@ distribution_summary <- function(x, groups) {
   }, by = groups]
 }
 
-# %% Horizontal violins with common log-age axes
-make_violin_plot <- function(x, group_column, group_levels, colors, facet_levels, age_limits) {
+# %% Horizontal violins with common age axes
+make_violin_plot <- function(x, group_column, group_levels, colors, facet_levels, age_limits,
+                             age_scale = c("log10", "linear")) {
+  age_scale <- match.arg(age_scale)
   x <- copy(x)
   x[, group_label := as.character(get(group_column))]
-  x[, log_age := log10(age_median_joint_generations)]
+  x[, plot_age := if (age_scale == "log10") log10(age_median_joint_generations) else age_median_joint_generations]
   summary <- distribution_summary(x, c("phylop_bin", "group_label"))
   grid <- CJ(phylop_bin = facet_levels, group_label = group_levels, sorted = FALSE)
   summary[, phylop_bin := as.character(phylop_bin)]
   grid <- merge(grid, summary, by = c("phylop_bin", "group_label"), all.x = TRUE, sort = FALSE)
   grid[is.na(n_unique_variants), n_unique_variants := 0L]
+  grid[, `:=`(plot_q1 = if (age_scale == "log10") log_age_q1 else q1_age_generations,
+               plot_median = if (age_scale == "log10") log_age_median else median_age_generations,
+               plot_q3 = if (age_scale == "log10") log_age_q3 else q3_age_generations)]
   grid[, y := match(group_label, rev(group_levels))]
   x[, y := match(group_label, rev(group_levels))]
   x[, phylop_bin := factor(phylop_bin, levels = facet_levels)]
   grid[, phylop_bin := factor(phylop_bin, levels = facet_levels)]
-  density_groups <- x[, .(can_plot = .N >= 2L && uniqueN(log_age) >= 2L), by = .(phylop_bin, group_label)]
+  density_groups <- x[, .(can_plot = .N >= 2L && uniqueN(plot_age) >= 2L), by = .(phylop_bin, group_label)]
   density_data <- merge(x, density_groups[can_plot == TRUE], by = c("phylop_bin", "group_label"))
   marks <- grid[n_unique_variants > 0L]
   p <- ggplot() +
     geom_blank(data = grid, aes(x = age_limits[1], y = y)) +
-    (if (nrow(density_data)) geom_violin(data = density_data, aes(x = log_age, y = y, fill = group_label,
+    (if (nrow(density_data)) geom_violin(data = density_data, aes(x = plot_age, y = y, fill = group_label,
       group = interaction(phylop_bin, group_label)), orientation = "y", scale = "width", trim = TRUE,
       width = .78, alpha = .85, color = "#344455", linewidth = .3) else NULL) +
-    geom_segment(data = marks, aes(x = log_age_q1, xend = log_age_q3, y = y, yend = y),
+    geom_segment(data = marks, aes(x = plot_q1, xend = plot_q3, y = y, yend = y),
                  color = "#172B3A", linewidth = 1.5, lineend = "round") +
-    geom_point(data = marks, aes(x = log_age_median, y = y), shape = 21, size = 1.9,
+    geom_point(data = marks, aes(x = plot_median, y = y), shape = 21, size = 1.9,
                fill = "white", color = "#172B3A", stroke = .35) +
-    geom_text(data = grid, aes(x = age_limits[1] + .025, y = y + .33,
+    geom_text(data = grid, aes(x = age_limits[1] + if (age_scale == "log10") .025 else diff(age_limits) * .006,
+      y = y + if (age_scale == "log10") .33 else .48,
       label = paste0("n=", format(n_unique_variants, big.mark = ",", trim = TRUE))),
       hjust = 0, size = 2.7, color = "#344455") +
     facet_wrap(vars(phylop_bin), ncol = min(3L, length(facet_levels)), drop = FALSE) +
     scale_fill_manual(values = colors, guide = "none") +
     scale_y_continuous(breaks = seq_along(group_levels), labels = rev(group_levels),
                        limits = c(.5, length(group_levels) + .6), expand = expansion(mult = 0)) +
-    scale_x_continuous(limits = age_limits, breaks = seq(ceiling(age_limits[1]), floor(age_limits[2])),
-      labels = function(z) parse(text = paste0("10^", z)), expand = expansion(mult = 0)) +
-    labs(x = "Estimated alternate allele age (generations; log scale)", y = NULL) +
+    (if (age_scale == "log10")
+      scale_x_continuous(limits = age_limits, breaks = seq(ceiling(age_limits[1]), floor(age_limits[2])),
+        labels = function(z) parse(text = paste0("10^", z)), expand = expansion(mult = 0)) else
+      scale_x_continuous(limits = age_limits, breaks = scales::breaks_pretty(n = 4),
+        labels = function(z) format(z, big.mark = ",", scientific = FALSE, trim = TRUE),
+        expand = expansion(mult = 0))) +
+    labs(x = paste0("Estimated alternate allele age (generations; ",
+                   if (age_scale == "log10") "log" else "linear", " scale)"), y = NULL) +
     theme_classic(base_size = 10, base_family = "sans") +
     theme(panel.grid.major.x = element_line(color = "#DCE2E6", linewidth = .3),
       axis.line.y = element_blank(), axis.ticks.y = element_blank(),
       strip.background = element_blank(), strip.text = element_text(size = 10, face = "plain"),
       panel.spacing = grid::unit(1.1, "lines"), plot.margin = margin(8, 10, 8, 8))
-  list(plot = p, summary = copy(grid)[, c("y") := NULL],
+  list(plot = p, summary = copy(grid)[, c("y", "plot_q1", "plot_median", "plot_q3") := NULL],
+       age_scale = age_scale,
        height = 4.4 * ceiling(length(facet_levels) / 3L),
        width = 3.8 + 3.9 * min(3L, length(facet_levels)))
+}
+
+make_violin_pair <- function(x, group_column, group_levels, colors, facet_levels, age_limits, linear_age_limits) {
+  list(log10 = make_violin_plot(x, group_column, group_levels, colors, facet_levels, age_limits),
+       linear = make_violin_plot(x, group_column, group_levels, colors, facet_levels, linear_age_limits,
+                                age_scale = "linear"))
+}
+
+append_violin_pair <- function(figures, pair, stem, output_dir, export) {
+  for (scale in names(pair)) {
+    name <- if (scale == "log10") stem else paste0(stem, "_linear")
+    figures[[name]] <- pair[[scale]]
+    if (export) save_violin(pair[[scale]], name, output_dir)
+  }
+  figures
 }
 
 save_violin <- function(result, stem, output_dir) {
@@ -254,6 +281,7 @@ run_variant_age_plots <- function(data, cutoffs = phylop_cutoffs, include_unstra
   tss <- make_tss_data(data)
   levels <- unname(variant_labels[data$retained])
   age_limits <- range(log10(matched$age_median_joint_generations)) + c(-.15, .15)
+  linear_age_limits <- c(0, max(matched$age_median_joint_generations) * 1.04)
   configurations <- if (is.null(cutoffs)) list(NULL) else if (include_unstratified) list(NULL, cutoffs) else list(cutoffs)
   figures <- list(); summaries <- list(); tss_summaries <- list()
   for (breaks in configurations) {
@@ -261,11 +289,10 @@ run_variant_age_plots <- function(data, cutoffs = phylop_cutoffs, include_unstra
     x <- copy(matched)
     x[, phylop_bin := bin_phylop(phylop, breaks)]
     x <- x[!is.na(phylop_bin)]
-    figure <- make_violin_plot(x, "variant_set", levels, variant_colors, phylop_labels(breaks), age_limits)
-    figures[[paste0("variant_age_", slug)]] <- figure
-    summaries[[slug]] <- copy(figure$summary)[, configuration := slug]
+    pair <- make_violin_pair(x, "variant_set", levels, variant_colors, phylop_labels(breaks), age_limits, linear_age_limits)
+    figures <- append_violin_pair(figures, pair, paste0("variant_age_", slug), output_dir, export)
+    summaries[[slug]] <- copy(pair$log10$summary)[, configuration := slug]
     if (export) {
-      save_violin(figure, paste0("variant_age_", slug), output_dir)
       fwrite(x, file.path(output_dir, paste0("variants_", slug, ".tsv")), sep = "\t", na = "NA")
     }
     for (eqtl_file in intersect(data$retained, c("heqtls.tsv", "heqtls_all_fm.tsv"))) {
@@ -273,14 +300,13 @@ run_variant_age_plots <- function(data, cutoffs = phylop_cutoffs, include_unstra
       xt[, phylop_bin := bin_phylop(phylop, breaks)]
       xt <- xt[!is.na(phylop_bin)]
       color <- unname(variant_colors[variant_labels[eqtl_file]])
-      figure <- make_violin_plot(xt, "distance_bin", distance_labels,
-        setNames(rep(color, length(distance_labels)), distance_labels), phylop_labels(breaks), age_limits)
-      figure$plot <- figure$plot + labs(y = "Absolute TSS distance (bp)")
+      pair <- make_violin_pair(xt, "distance_bin", distance_labels,
+        setNames(rep(color, length(distance_labels)), distance_labels), phylop_labels(breaks), age_limits, linear_age_limits)
+      for (scale in names(pair)) pair[[scale]]$plot <- pair[[scale]]$plot + labs(y = "Absolute TSS distance (bp)")
       stem <- paste0("tss_distance_", sub(".tsv$", "", eqtl_file), "_", slug)
-      figures[[stem]] <- figure
-      tss_summaries[[stem]] <- copy(figure$summary)[, `:=`(file = eqtl_file, configuration = slug)]
+      figures <- append_violin_pair(figures, pair, stem, output_dir, export)
+      tss_summaries[[stem]] <- copy(pair$log10$summary)[, `:=`(file = eqtl_file, configuration = slug)]
       if (export) {
-        save_violin(figure, stem, output_dir)
         fwrite(xt, file.path(output_dir, paste0(stem, "_variants.tsv")), sep = "\t", na = "NA")
       }
     }
@@ -302,7 +328,8 @@ run_variant_age_plots <- function(data, cutoffs = phylop_cutoffs, include_unstra
     methods = list(age_field = "AgeMedian_Jnt", unit = "generations", atlas_build = "GRCh37/hg19",
       input_and_phyloP_build = "GRCh38/hg38", age_matching = "Unique hg38-to-hg19 liftover, strand-adjusted unordered alleles; Combined > TGP > SGDP",
       deduplication = "One SNV per set; one SNV per TSS bin; sets and TSS bins can overlap",
-      density = "Gaussian KDE of log10 age; equal maximum violin width per group; median/IQR of log10 age",
+      density = "Gaussian KDE of log10 age (log plots) or age in generations (linear plots); equal maximum violin width per group; median/IQR on the corresponding scale",
+      age_scales = c("log10", "linear"), linear_age_limits = linear_age_limits,
       source = data$manifest$source_directory, target_sites = data$manifest$target_sites,
       cache_sha256 = data$manifest$cache_sha256))
   if (export) {
@@ -335,24 +362,30 @@ run_joint_variant_age_plots <- function(data, output_dir = cache_dir, export = T
   x <- merge(x, panels, by = c("phylop_bin", "distance_bin"), sort = FALSE)
   plotting <- copy(x)
   plotting[, phylop_bin := joint_bin]
-  figure <- make_violin_plot(plotting, "variant_set", unname(variant_labels[data$retained]),
-     variant_colors, panels$joint_bin, range(log10(data$matched$age_median_joint_generations)) + c(-.15, .15))
-  setnames(figure$summary, "phylop_bin", "joint_bin")
-  figure$summary <- merge(figure$summary, panels, by = "joint_bin", sort = FALSE)
+  linear_age_limits <- c(0, max(data$matched$age_median_joint_generations) * 1.04)
+  pair <- make_violin_pair(plotting, "variant_set", unname(variant_labels[data$retained]),
+     variant_colors, panels$joint_bin, range(log10(data$matched$age_median_joint_generations)) + c(-.15, .15),
+     linear_age_limits)
+  for (scale in names(pair)) {
+    setnames(pair[[scale]]$summary, "phylop_bin", "joint_bin")
+    pair[[scale]]$summary <- merge(pair[[scale]]$summary, panels, by = "joint_bin", sort = FALSE)
+  }
   stem <- "variant_age_phylop_2p27_tss_1k_10k"
   summary <- list(configuration = list(phylop_cutoffs = 2.27, tss_cutoffs_bp = joint_distance_cutoffs,
       tss_interval_rule = "[0,1000), [1000,10000), [10000,Inf)",
       tss_definition = "Input tss_dist: nearest TSS for GWAS; associated-gene TSS for eQTL and coloc",
       deduplication = "One SNV per set per TSS bin; variants can occur in multiple bins",
-      missing = "Omit missing TSS or phyloP; report coverage separately"),
-    retained_files = data$retained, coverage = coverage, age_distributions = figure$summary)
+      missing = "Omit missing TSS or phyloP; report coverage separately",
+      age_scales = c("log10", "linear"), linear_age_limits = linear_age_limits,
+      density = "Gaussian KDE of log10 age or raw age, according to axis scale; median/IQR on that scale"),
+    retained_files = data$retained, coverage = coverage, age_distributions = pair$log10$summary)
+  if (export) dir.create(output_dir, showWarnings = FALSE, recursive = TRUE)
+  figures <- append_violin_pair(list(), pair, stem, output_dir, export)
   if (export) {
-    dir.create(output_dir, showWarnings = FALSE, recursive = TRUE)
-    save_violin(figure, stem, output_dir)
     fwrite(x, file.path(output_dir, paste0(stem, "_variants.tsv")), sep = "\t", na = "NA")
     fwrite(coverage, file.path(output_dir, paste0(stem, "_coverage.tsv")), sep = "\t")
     write_json(summary, file.path(output_dir, paste0("summary_", stem, ".json")),
                pretty = TRUE, auto_unbox = TRUE, na = "null")
   }
-  list(figures = setNames(list(figure), stem), summary = summary, tss_data = tss)
+  list(figures = figures, summary = summary, tss_data = tss)
 }

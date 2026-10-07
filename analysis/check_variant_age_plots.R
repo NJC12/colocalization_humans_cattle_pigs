@@ -27,6 +27,28 @@ invisible(ggplot_build(make_violin_plot(empty, "variant_set", c("singleton", "co
      c(singleton = "#577AA6", constant = "#82C4AF", empty = "#AB799D"), phylop_labels(2.27), c(0, 3))$plot))
 cat("Boundary and sparse-group checks passed.\n")
 
+# Linear plots must estimate density and quantiles in raw generations, including interpolation.
+toy <- data.table(age_median_joint_generations = c(1, 10, 100, 1000),
+                  variant_set = "toy", phylop_bin = "All variants")
+linear <- make_violin_plot(toy, "variant_set", "toy", c(toy = "lightpink1"),
+                           "All variants", c(0, 1040), age_scale = "linear")
+built <- ggplot_build(linear$plot)
+stopifnot(identical(linear$plot$layers[[2]]$data$plot_age, toy$age_median_joint_generations),
+          built$data[[3]]$x == 7.75, built$data[[3]]$xend == 325,
+          built$data[[4]]$x == 55, identical(built$layout$panel_params[[1]]$x.range, c(0, 1040)))
+for (x in list(sparse, empty)) invisible(ggplot_build(make_violin_plot(x, "variant_set",
+  c("singleton", "constant", "empty"), c(singleton = "lightpink1", constant = "firebrick1", empty = "firebrick4"),
+  phylop_labels(2.27), c(0, 104), age_scale = "linear")$plot))
+
+check_pairs <- function(figures) {
+  stopifnot(length(figures) %% 2L == 0L)
+  for (i in seq.int(1L, length(figures), by = 2L)) {
+    stopifnot(names(figures)[i + 1L] == paste0(names(figures)[i], "_linear"),
+      figures[[i]]$age_scale == "log10", figures[[i + 1L]]$age_scale == "linear",
+      identical(figures[[i]]$summary, figures[[i + 1L]]$summary))
+  }
+}
+
 if (!"--unit" %in% commandArgs(trailingOnly = TRUE)) {
   data <- load_age_data(input_dir, age_cache, age_summary_path, cache_dir)
   ref <- data.table(file = c("hgwas_all_fm.tsv", "heqtls_all_fm.tsv", "henloc.tsv"),
@@ -53,6 +75,7 @@ if (!"--unit" %in% commandArgs(trailingOnly = TRUE)) {
   stopifnot(nrow(fsetdiff(current, previous)) == 0L, nrow(fsetdiff(previous, current)) == 0L)
   for (cutoffs in list(NULL, 2.27, c(0, 2.27), c(-100, 100))) {
     r <- run_variant_age_plots(data, cutoffs, include_unstratified = TRUE, export = FALSE)
+    check_pairs(r$figures)
     for (name in names(r$figures)) invisible(ggplot_build(r$figures[[name]]$plot))
     table <- r$summary$age_distributions[configuration == configuration_slug(cutoffs),
               .(plotted_n = sum(n_unique_variants)), by = .(variant_set = group_label)]
@@ -65,9 +88,16 @@ if (!"--unit" %in% commandArgs(trailingOnly = TRUE)) {
     stopifnot(sum(!is.na(scored$bin)) == if (is.null(cutoffs)) nrow(scored) else sum(is.finite(scored$phylop)))
   }
   no_baseline <- run_variant_age_plots(data, c(0, 2.27), include_unstratified = FALSE, export = FALSE)
-  stopifnot(length(no_baseline$figures) == 2L)
+  stopifnot(length(no_baseline$figures) == 4L)
   joint <- run_joint_variant_age_plots(data, export = FALSE)
-  invisible(ggplot_build(joint$figures[[1]]$plot))
+  check_pairs(joint$figures)
+  for (figure in joint$figures) invisible(ggplot_build(figure$plot))
+  # All linear figures, including joint strata, use the full untruncated age range.
+  linear_figures <- c(no_baseline$figures[c(2, 4)], joint$figures[2])
+  expected_limits <- c(0, max(data$matched$age_median_joint_generations) * 1.04)
+  for (figure in linear_figures) {
+    stopifnot(identical(figure$plot$scales$get_scales("x")$limits, expected_limits))
+  }
   stopifnot(nrow(joint$summary$age_distributions) == 18L,
     !"hgwas.tsv" %in% joint$tss_data$file,
     identical(levels(joint$tss_data$distance_bin), joint_distance_labels))
