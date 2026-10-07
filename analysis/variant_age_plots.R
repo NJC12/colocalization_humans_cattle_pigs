@@ -27,9 +27,12 @@ variant_files <- c("hgwas.tsv", "hgwas_all_fm.tsv", "heqtls.tsv", "heqtls_all_fm
 variant_labels <- c("hgwas.tsv" = "GWAS", "hgwas_all_fm.tsv" = "Fine-mapped GWAS",
                     "heqtls.tsv" = "eQTL", "heqtls_all_fm.tsv" = "Fine-mapped eQTL",
                     "henloc.tsv" = "Colocalizing")
-variant_colors <- c("GWAS" = "#577AA6", "Fine-mapped GWAS" = "#8AABD1",
-                    "eQTL" = "#4B9B86", "Fine-mapped eQTL" = "#82C4AF", "Colocalizing" = "#AB799D")
+# Human palette from color_key in figures_and_tables/figures3and4.ipynb.
+variant_colors <- c("Fine-mapped GWAS" = "lightpink1", "eQTL" = "firebrick1",
+                    "Fine-mapped eQTL" = "firebrick1", "Colocalizing" = "firebrick4")
 distance_labels <- c("<1k", "1k–10k", "10k–100k", "100k+")
+joint_distance_cutoffs <- c(1000, 10000)
+joint_distance_labels <- c("<1k", "1k–10k", "10k+")
 
 # %% Input validation and annotation joins
 file_sha256 <- function(path) {
@@ -86,8 +89,8 @@ load_age_data <- function(input_dir, age_cache, age_summary_path, cache_dir) {
   dropped <- character()
   # Count equality alone is insufficient for future inputs: verify exact SNV membership too.
   if (same_variant_set(raw[["heqtls.tsv"]], raw[["heqtls_all_fm.tsv"]])) dropped <- c(dropped, "heqtls.tsv")
-  if (same_variant_set(raw[["hgwas.tsv"]], raw[["hgwas_all_fm.tsv"]])) dropped <- c(dropped, "hgwas.tsv")
-  retained <- setdiff(variant_files, dropped)
+  excluded <- "hgwas.tsv"
+  retained <- setdiff(variant_files, c(dropped, excluded))
   scores <- fread(score_path, na.strings = c("", "NA"))
   if (anyDuplicated(scores[, .(chr, start, end)])) stop("Duplicated phyloP sites.")
   if (any(scores$end != scores$start + 1L) || any(scores$start < 0) ||
@@ -112,7 +115,7 @@ load_age_data <- function(input_dir, age_cache, age_summary_path, cache_dir) {
   concordance <- merge(scores, local, by = c("chr", "start", "end"))
   disagreements <- concordance[!is.finite(phylop) | abs(phylop - local_phylop) > 1e-6]
   if (nrow(disagreements)) stop("O2/local phyloP disagreements: ", nrow(disagreements))
-  list(raw = raw, annotated = annotated, matched = matched, retained = retained, dropped = dropped,
+  list(raw = raw, annotated = annotated, matched = matched, retained = retained, dropped = dropped, excluded = excluded,
        coverage = coverage, manifest = manifest, age_summary = age_summary,
        local_concordance_sites = nrow(concordance))
 }
@@ -130,16 +133,21 @@ phylop_labels <- function(cutoffs) {
   validate_cutoffs(cutoffs)
   if (is.null(cutoffs)) return("All variants")
   vals <- vapply(cutoffs, cutoff_text, character(1))
-  c(paste0("phyloP ≤ ", vals[1]),
-    if (length(vals) > 1) paste0(vals[-length(vals)], " < phyloP ≤ ", vals[-1]),
-    paste0("phyloP > ", tail(vals, 1)))
+  # A zero boundary belongs to the nonnegative bin; all other boundaries are right-closed.
+  upper <- ifelse(cutoffs == 0, " < ", " ≤ ")
+  lower <- ifelse(cutoffs == 0, " ≤ phyloP", " < phyloP")
+  c(paste0("phyloP", upper[1], vals[1]),
+    if (length(vals) > 1) paste0(vals[-length(vals)], lower[-length(vals)], upper[-1], vals[-1]),
+    if (tail(cutoffs, 1) == 0) "phyloP ≥ 0" else paste0("phyloP > ", tail(vals, 1)))
 }
 
 bin_phylop <- function(scores, cutoffs) {
   validate_cutoffs(cutoffs)
   if (is.null(cutoffs)) return(factor(rep("All variants", length(scores)), levels = "All variants"))
   scores[!is.finite(scores)] <- NA_real_
-  cut(scores, breaks = c(-Inf, cutoffs, Inf), labels = phylop_labels(cutoffs), right = TRUE)
+  index <- cut(scores, breaks = c(-Inf, cutoffs, Inf), labels = FALSE, right = TRUE)
+  if (0 %in% cutoffs) index[which(scores == 0)] <- which(cutoffs == 0) + 1L
+  factor(index, levels = seq_along(phylop_labels(cutoffs)), labels = phylop_labels(cutoffs))
 }
 
 configuration_slug <- function(cutoffs) {
@@ -148,19 +156,22 @@ configuration_slug <- function(cutoffs) {
   paste0("phylop_", paste(gsub("-", "minus", gsub("\\.", "p", vapply(cutoffs, cutoff_text, character(1)))), collapse = "_"))
 }
 
-bin_distance <- function(distance) {
+bin_distance <- function(distance, cutoffs = c(1000, 10000, 100000), labels = distance_labels) {
+  validate_cutoffs(cutoffs)
+  if (is.null(cutoffs) || any(cutoffs <= 0) || length(labels) != length(cutoffs) + 1L)
+    stop("TSS cutoffs must be positive, with one label per bin.")
   absolute <- abs(suppressWarnings(as.numeric(distance)))
   absolute[!is.finite(absolute)] <- NA_real_
-  cut(absolute, breaks = c(0, 1000, 10000, 100000, Inf), labels = distance_labels,
+  cut(absolute, breaks = c(0, cutoffs, Inf), labels = labels,
       right = FALSE, include.lowest = TRUE)
 }
 
-make_tss_data <- function(data) {
-  eqtl_files <- intersect(data$retained, c("heqtls.tsv", "heqtls_all_fm.tsv"))
-  rows <- lapply(eqtl_files, function(filename) {
+make_tss_data <- function(data, files = intersect(data$retained, c("heqtls.tsv", "heqtls_all_fm.tsv")),
+                          cutoffs = c(1000, 10000, 100000), labels = distance_labels) {
+  rows <- lapply(files, function(filename) {
     x <- copy(data$raw[[filename]])
     x[, abs_tss_dist_bp := abs(as.numeric(tss_dist))]
-    x[, distance_bin := bin_distance(tss_dist)]
+    x[, distance_bin := bin_distance(tss_dist, cutoffs, labels)]
     x <- x[!is.na(distance_bin), .(abs_tss_dist_bp = min(abs_tss_dist_bp)),
            by = .(file, chr, start, end, alleles, distance_bin)]
     merge(x, data$matched[file == filename], by = c("file", "chr", "start", "end", "alleles"))
@@ -283,8 +294,8 @@ run_variant_age_plots <- function(data, cutoffs = phylop_cutoffs, include_unstra
        tss_memberships_without_phylop = sum(!is.finite(x$phylop)))
   }))
   summary <- list(configuration = list(phylop_cutoffs = cutoffs, include_unstratified = include_unstratified,
-      interval_rule = "(-Inf,c1], (c1,c2], ..., (ck,Inf)", missing_phyloP = "Omit from stratified plots; retain in unstratified plots"),
-    retained_files = data$retained, omitted_identical_sets = data$dropped,
+      interval_rule = "Right-closed boundaries except zero, which belongs to the nonnegative bin", missing_phyloP = "Omit from stratified plots; retain in unstratified plots"),
+    retained_files = data$retained, excluded_files = data$excluded, omitted_identical_sets = data$dropped,
     coverage = data$coverage, tss_coverage = tss_coverage,
     age_distributions = rbindlist(summaries), tss_distributions = rbindlist(tss_summaries),
     local_concordance_sites = data$local_concordance_sites,
@@ -303,4 +314,45 @@ run_variant_age_plots <- function(data, cutoffs = phylop_cutoffs, include_unstra
     writeLines(capture.output(sessionInfo()), file.path(output_dir, "R_session_info.txt"))
   }
   list(figures = figures, summary = summary, tss_data = tss)
+}
+
+# %% Joint phyloP and TSS-distance comparison
+run_joint_variant_age_plots <- function(data, output_dir = cache_dir, export = TRUE) {
+  tss <- make_tss_data(data, files = data$retained, cutoffs = joint_distance_cutoffs,
+                       labels = joint_distance_labels)
+  tss[, phylop_bin := bin_phylop(phylop, 2.27)]
+  coverage <- rbindlist(lapply(data$retained, function(filename) {
+    x <- tss[file == filename]
+    with_tss <- uniqueN(x[, .(chr, start, end, alleles)])
+    data.table(file = filename, age_matched = data$matched[file == filename, .N],
+      with_tss = with_tss, without_tss = data$matched[file == filename, .N] - with_tss,
+      in_multiple_tss_bins = x[, .N, by = .(chr, start, end, alleles)][N > 1, .N],
+      tss_memberships_without_phylop = sum(!is.finite(x$phylop)))
+  }))
+  x <- tss[!is.na(phylop_bin)]
+  panels <- CJ(phylop_bin = phylop_labels(2.27), distance_bin = joint_distance_labels, sorted = FALSE)
+  panels[, joint_bin := paste0(phylop_bin, "\nTSS distance: ", distance_bin, " bp")]
+  x <- merge(x, panels, by = c("phylop_bin", "distance_bin"), sort = FALSE)
+  plotting <- copy(x)
+  plotting[, phylop_bin := joint_bin]
+  figure <- make_violin_plot(plotting, "variant_set", unname(variant_labels[data$retained]),
+     variant_colors, panels$joint_bin, range(log10(data$matched$age_median_joint_generations)) + c(-.15, .15))
+  setnames(figure$summary, "phylop_bin", "joint_bin")
+  figure$summary <- merge(figure$summary, panels, by = "joint_bin", sort = FALSE)
+  stem <- "variant_age_phylop_2p27_tss_1k_10k"
+  summary <- list(configuration = list(phylop_cutoffs = 2.27, tss_cutoffs_bp = joint_distance_cutoffs,
+      tss_interval_rule = "[0,1000), [1000,10000), [10000,Inf)",
+      tss_definition = "Input tss_dist: nearest TSS for GWAS; associated-gene TSS for eQTL and coloc",
+      deduplication = "One SNV per set per TSS bin; variants can occur in multiple bins",
+      missing = "Omit missing TSS or phyloP; report coverage separately"),
+    retained_files = data$retained, coverage = coverage, age_distributions = figure$summary)
+  if (export) {
+    dir.create(output_dir, showWarnings = FALSE, recursive = TRUE)
+    save_violin(figure, stem, output_dir)
+    fwrite(x, file.path(output_dir, paste0(stem, "_variants.tsv")), sep = "\t", na = "NA")
+    fwrite(coverage, file.path(output_dir, paste0(stem, "_coverage.tsv")), sep = "\t")
+    write_json(summary, file.path(output_dir, paste0("summary_", stem, ".json")),
+               pretty = TRUE, auto_unbox = TRUE, na = "null")
+  }
+  list(figures = setNames(list(figure), stem), summary = summary, tss_data = tss)
 }

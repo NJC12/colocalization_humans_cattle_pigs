@@ -40,13 +40,13 @@ def code(text):
 def build():
     cells = [markdown("""# Human variant ages by phyloP
 
-Compare the ages of GWAS, fine-mapped GWAS, fine-mapped eQTL, and colocalizing SNVs, with optional stratification by mammalian conservation. A second figure family compares fine-mapped eQTL ages by absolute TSS distance.
+Compare the ages of fine-mapped GWAS, fine-mapped eQTL, and colocalizing SNVs, with optional stratification by mammalian conservation. Additional sections compare three phyloP strata and jointly stratify by phyloP and absolute TSS distance.
 
 Run all cells in an **R** kernel. Edit the parameters below to change cutoffs; `phylop_cutoffs <- NULL` disables stratification. The default renders unstratified figures and panels for **phyloP ≤ 2.27** and **phyloP > 2.27**. Missing phyloP scores remain in unstratified figures and are counted but omitted from stratified panels.
 
 The supplied executor selects the installed R executable at runtime. From the project root, execute this notebook with `uv run --no-project --with nbclient --with nbformat python analysis/build_variant_age_notebook.py execute`. This runs the saved notebook, including any parameter edits made here; it does not rebuild it from the companion R source.
 
-The two eQTL inputs have identical unique SNV sets, so only fine-mapped eQTLs are displayed. Both GWAS sets are retained because their SNVs differ. These comparisons are descriptive: sets can share variants.
+The two eQTL inputs have identical unique SNV sets, so only fine-mapped eQTLs are displayed. The plotted GWAS input is `hgwas_all_fm.tsv`. Colors match the human palette in `figures3and4.ipynb`: GWAS `lightpink1`, eQTL `firebrick1`, and coloc `firebrick4`. These comparisons are descriptive: sets can share variants.
 """)]
     source = (ROOT / "analysis/variant_age_plots.R").read_text()
     for section in source.split("# %% ")[1:]:
@@ -69,7 +69,19 @@ TSS bins are `[0,1,000)`, `[1,000,10,000)`, `[10,000,100,000)`, and `[100,000,�
 Inline previews display the exported PNGs directly, preserving Unicode labels and matching the saved figures.
 """),
         code("results <- run_variant_age_plots(data, cutoffs = phylop_cutoffs, include_unstratified = include_unstratified, output_dir = output_dir)\nresults$summary$age_distributions\nresults$summary$tss_coverage\n"),
-        code("for (name in names(results$figures)) {\n  cat(name, '\\n')\n  figure <- results$figures[[name]]\n  IRdisplay::display_png(file = file.path(output_dir, paste0(name, '.png')),\n    width = round(figure$width * 110), height = round(figure$height * 110))\n}\n"),
+        code("display_figures <- function(results) {\n  for (name in names(results$figures)) {\n    cat(name, '\\n')\n    figure <- results$figures[[name]]\n    IRdisplay::display_png(file = file.path(output_dir, paste0(name, '.png')),\n      width = round(figure$width * 110), height = round(figure$height * 110))\n  }\n}\ndisplay_figures(results)\n"),
+        markdown("""## Three phyloP bins
+
+Compare **phyloP < 0**, **0 ≤ phyloP ≤ 2.27**, and **phyloP > 2.27**. Zero belongs to the middle bin and 2.27 belongs to the middle bin. This section produces both the variant-set comparison and fine-mapped eQTL TSS-distance figure. For other cutoff vectors, boundaries are right-closed except zero, which belongs to the nonnegative bin.
+"""),
+        code("three_bin_results <- run_variant_age_plots(data, cutoffs = c(0, 2.27), include_unstratified = FALSE, output_dir = output_dir)\nthree_bin_results$summary$age_distributions\ndisplay_figures(three_bin_results)\n"),
+        markdown("""## Joint phyloP and TSS-distance bins
+
+Compare all three variant sets in six panels: phyloP **≤2.27** or **>2.27**, crossed with absolute TSS distances **<1k**, **1k–10k**, and **10k+** bp. Distances of exactly 1,000 or 10,000 bp enter the next bin. There is no 100k boundary in this section.
+
+Distances use each input's `tss_dist`: nearest-TSS distance for GWAS and associated-gene TSS distance for eQTL and colocalizing records. A variant contributes once per set per distance bin and may occur in several bins through different genes. Missing TSS distances and missing phyloP scores are excluded and reported in the coverage table. All panels share the age limits of the other figures.
+"""),
+        code("joint_results <- run_joint_variant_age_plots(data, output_dir = output_dir)\njoint_results$summary$coverage\njoint_results$summary$age_distributions\ndisplay_figures(joint_results)\n"),
         markdown("""## Rebuilding the annotation cache
 
 Normal reruns read the small local cache and do not contact O2. To refresh upstream inputs:

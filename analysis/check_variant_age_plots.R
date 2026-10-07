@@ -5,10 +5,13 @@ pdf(NULL)
 stopifnot(identical(as.character(bin_phylop(c(-1, 0, 2.27, 3, NA, Inf), c(2.27))),
                     c("phyloP ≤ 2.27", "phyloP ≤ 2.27", "phyloP ≤ 2.27", "phyloP > 2.27", NA, NA)))
 stopifnot(identical(as.character(bin_phylop(c(-1, 0, 1, 2.27, 3), c(0, 2.27))),
-                    c("phyloP ≤ 0", "phyloP ≤ 0", "0 < phyloP ≤ 2.27", "0 < phyloP ≤ 2.27", "phyloP > 2.27")))
+                    c("phyloP < 0", "0 ≤ phyloP ≤ 2.27", "0 ≤ phyloP ≤ 2.27", "0 ≤ phyloP ≤ 2.27", "phyloP > 2.27")))
 stopifnot(all(as.character(bin_phylop(c(NA, Inf, -1), NULL)) == "All variants"))
 stopifnot(identical(as.character(bin_distance(c(0, -999, 1000, 10000, 100000, NA, Inf))),
                     c("<1k", "<1k", "1k–10k", "10k–100k", "100k+", NA, NA)))
+stopifnot(identical(as.character(bin_distance(c(0, -999, 1000, -10000, 100000, NA, Inf),
+                    joint_distance_cutoffs, joint_distance_labels)),
+                    c("<1k", "<1k", "1k–10k", "10k+", "10k+", NA, NA)))
 for (bad in list(numeric(), c(2, 1), c(1, 1), c(NA_real_), c(Inf), "2.27")) {
   stopifnot(inherits(try(validate_cutoffs(bad), silent = TRUE), "try-error"))
 }
@@ -26,12 +29,15 @@ cat("Boundary and sparse-group checks passed.\n")
 
 if (!"--unit" %in% commandArgs(trailingOnly = TRUE)) {
   data <- load_age_data(input_dir, age_cache, age_summary_path, cache_dir)
-  ref <- data.table(file = c("hgwas.tsv", "hgwas_all_fm.tsv", "heqtls_all_fm.tsv", "henloc.tsv"),
-      expected_n = c(27079L, 38124L, 29342L, 6397L),
-      expected_median = c(2534.06, 2806.3, 33133.35, 34269.5))
+  ref <- data.table(file = c("hgwas_all_fm.tsv", "heqtls_all_fm.tsv", "henloc.tsv"),
+      expected_n = c(38124L, 29342L, 6397L),
+      expected_median = c(2806.3, 33133.35, 34269.5))
   got <- data$matched[, .(n = .N, med = median(age_median_joint_generations)), by = file]
   checked <- merge(ref, got, by = "file")
-  stopifnot(nrow(checked) == 4L, all(checked$n == checked$expected_n), all(abs(checked$med - checked$expected_median) < 1e-8))
+  stopifnot(nrow(checked) == 3L, all(checked$n == checked$expected_n), all(abs(checked$med - checked$expected_median) < 1e-8),
+            identical(data$excluded, "hgwas.tsv"), !"hgwas.tsv" %in% data$matched$file,
+            identical(unname(variant_colors[c("Fine-mapped GWAS", "Fine-mapped eQTL", "Colocalizing")]),
+                      c("lightpink1", "firebrick1", "firebrick4")))
   for (filename in data$retained) {
     actual <- data$matched[file == filename, quantile(age_median_joint_generations, c(.25, .5, .75), names = FALSE)]
     original <- unlist(data$age_summary$input[[filename]][c("age_q1_generations", "age_median_generations", "age_q3_generations")])
@@ -60,6 +66,28 @@ if (!"--unit" %in% commandArgs(trailingOnly = TRUE)) {
   }
   no_baseline <- run_variant_age_plots(data, c(0, 2.27), include_unstratified = FALSE, export = FALSE)
   stopifnot(length(no_baseline$figures) == 2L)
+  joint <- run_joint_variant_age_plots(data, export = FALSE)
+  invisible(ggplot_build(joint$figures[[1]]$plot))
+  stopifnot(nrow(joint$summary$age_distributions) == 18L,
+    !"hgwas.tsv" %in% joint$tss_data$file,
+    identical(levels(joint$tss_data$distance_bin), joint_distance_labels))
+  # Independent expected memberships: collapse raw records only after assigning the three bins.
+  for (filename in data$retained) {
+    raw <- copy(data$raw[[filename]])
+    raw <- raw[is.finite(tss_dist)]
+    raw[, expected_bin := fifelse(abs(tss_dist) < 1000, "<1k",
+                          fifelse(abs(tss_dist) < 10000, "1k–10k", "10k+"))]
+    expected <- unique(raw[, .(file, chr, start, end, alleles, distance_bin = expected_bin)])
+    expected <- merge(expected, data$matched[file == filename], by = c("file", "chr", "start", "end", "alleles"))
+    expected <- expected[, .(file, chr, start, end, alleles, distance_bin)]
+    got <- joint$tss_data[file == filename, names(expected), with = FALSE]
+    got[, distance_bin := as.character(distance_bin)]
+    stopifnot(nrow(fsetdiff(expected, got)) == 0L, nrow(fsetdiff(got, expected)) == 0L)
+  }
+  expected_n <- joint$tss_data[is.finite(phylop), .(expected_n = .N), by = variant_set]
+  got_n <- joint$summary$age_distributions[, .(got_n = sum(n_unique_variants)), by = .(variant_set = group_label)]
+  reconciled <- merge(expected_n, got_n, by = "variant_set")
+  stopifnot(nrow(reconciled) == 3L, all(reconciled$expected_n == reconciled$got_n))
   cat("Reference counts, exact TSS memberships, all cutoff configurations, and rendered layers passed.\n")
 }
 invisible(dev.off())
