@@ -2,6 +2,7 @@
 """Build the self-contained R notebook from the sectioned, testable R source."""
 import argparse
 import json
+import re
 import shutil
 from pathlib import Path
 
@@ -64,9 +65,11 @@ The cache contains one score/status for every eligible site in the human input u
 Each violin represents a Gaussian kernel density of **log10 age**, scaled to equal maximum width. White dots mark medians and dark bars show interquartile ranges. Axis limits are shared across panels and figure families. Each variant contributes once per set; sample counts are shown for every panel, including empty groups.
 
 TSS bins are `[0,1,000)`, `[1,000,10,000)`, `[10,000,100,000)`, and `[100,000,∞)` bp. A variant can occur in multiple TSS bins when it is associated with multiple genes, but is counted once within each bin. Missing TSS distances are reported separately.
+
+Inline previews display the exported PNGs directly, preserving Unicode labels and matching the saved figures.
 """),
         code("results <- run_variant_age_plots(data, cutoffs = phylop_cutoffs, include_unstratified = include_unstratified, output_dir = output_dir)\nresults$summary$age_distributions\nresults$summary$tss_coverage\n"),
-        code("for (name in names(results$figures)) {\n  cat(name, '\\n')\n  figure <- results$figures[[name]]\n  options(repr.plot.width = figure$width, repr.plot.height = figure$height, repr.plot.res = 110)\n  print(figure$plot)\n}\n"),
+        code("for (name in names(results$figures)) {\n  cat(name, '\\n')\n  figure <- results$figures[[name]]\n  IRdisplay::display_png(file = file.path(output_dir, paste0(name, '.png')),\n    width = round(figure$width * 110), height = round(figure$height * 110))\n}\n"),
         markdown("""## Rebuilding the annotation cache
 
 Normal reruns read the small local cache and do not contact O2. To refresh upstream inputs:
@@ -89,15 +92,24 @@ PNG/PDF figures, per-variant source tables, coverage, medians/quartiles, cutoff 
     print(NOTEBOOK)
 
 
+def check_outputs(nb):
+    outputs = [out for cell in nb.cells if cell.cell_type == "code" for out in cell.outputs]
+    errors = [out for out in outputs if out.output_type == "error"]
+    warnings = [out.text for out in outputs if out.output_type == "stream"
+                and out.name == "stderr" and re.search(r"(?m)^Warning\b", out.text)]
+    if errors:
+        raise RuntimeError(errors)
+    if warnings:
+        raise RuntimeError("Notebook emitted R warnings:\n" + "\n".join(warnings))
+
+
 def execute():
     import nbformat
     nb = nbformat.read(NOTEBOOK, as_version=4)
     notebook_client(nb, 600).execute()
     nbformat.write(nb, NOTEBOOK)
-    errors = [out for cell in nb.cells if cell.cell_type == "code" for out in cell.outputs if out.output_type == "error"]
-    if errors:
-        raise RuntimeError(errors)
-    print("Executed fresh R kernel:", NOTEBOOK)
+    check_outputs(nb)
+    print("Executed fresh R kernel without errors or warnings:", NOTEBOOK)
 
 
 def validate():
@@ -105,6 +117,7 @@ def validate():
     from jupyter_client.kernelspec import KernelSpecManager
     nb = nbformat.read(NOTEBOOK, as_version=4)
     nbformat.validate(nb)
+    check_outputs(nb)
     kernel = KernelSpecManager().get_kernel_spec("ir")
     print("Valid notebook schema; R kernel:", kernel.argv[0])
 
