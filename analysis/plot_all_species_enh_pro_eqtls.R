@@ -123,11 +123,12 @@ plot_groups <- function(input_name, summary_name, stem) {
 }
 
 main <- plot_groups("proximal_eqtl_sites.tsv.gz", "main_summary.tsv", "phylop_split_density")
-exclusive <- plot_groups("exclusive_eqtl_sites.tsv.gz", "exclusive_summary.tsv", "phylop_split_density_exclusive")
+run <- read_json(file.path(results_dir, "selection_manifest.json"), simplifyVector = TRUE)
 write_json(list(R = R.version.string, ggplot2 = as.character(packageVersion("ggplot2")),
                 colors = as.list(species_colors),
                 color_source = "figures_and_tables/figures3and4.ipynb: color_key eQTL entries",
-                script_sha256 = file_sha256(script_path), main = main, exclusive = exclusive),
+                script_sha256 = file_sha256(script_path), selection = run$selection,
+                distance_bp = run$distance_bp, main = main),
            file.path(output_dir, "plot_manifest.json"), pretty = TRUE, auto_unbox = TRUE)
 writeLines(capture.output(sessionInfo()), file.path(output_dir, "R_session_info.txt"))
 writeLines(c(
@@ -137,7 +138,8 @@ writeLines(c(
   "Promoter outlines are solid; enhancer outlines are dashed. Species colors are identical on both sides.",
   "The primary view displays phyloP from -4 to 4. All finite scores contribute to the KDE, with no trimming or renormalization of the view.",
   "The full_range companions include the full observed score range plus the Gaussian tails.",
-  "Main groups include sites near both element types in both groups. Exclusive figures remove shared sites.",
+  paste0("Selection: ", run$selection, "; native distance <= ", run$distance_bp, " bp."),
+  "Sites qualifying for both element types contribute to both groups; distance zero means interval overlap.",
   "Counts are unique native sites per group. Livestock scores are conditional on successful hg38 mapping.",
   "Colors: human firebrick1; cattle purple; pig royalblue1, matching the project's eQTL color key."
 ), file.path(output_dir, "figure_legend.txt"))

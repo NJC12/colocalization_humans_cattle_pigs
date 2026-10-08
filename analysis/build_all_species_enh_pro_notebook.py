@@ -15,7 +15,7 @@ def build():
     source = (ROOT / 'analysis/all_species_enh_pro_eqtls.py').read_text().split("if __name__ == '__main__':")[0]
     cells = [md('''# Promoter- and enhancer-proximal eQTLs across species
 
-Compare mammalian phyloP distributions for fine-mapped eQTL sites within **500 bp** of a promoter or enhancer, separately for human, cattle, and pig. Each genomic site contributes once per species and element class across genes and tissues. A site near both classes enters both main distributions; an exclusive-group sensitivity analysis removes such sites from both groups.
+Compare mammalian phyloP distributions for fine-mapped eQTL sites **within 500 bp** of a promoter or enhancer and, separately, **overlapping the annotated intervals**, for human, cattle, and pig. Each genomic site contributes once per species and element class across genes and tissues. A site qualifying for both classes enters both distributions. Both versions reuse the same local mapping and score caches.
 
 Run all cells in a **Python 3** kernel with NumPy, pandas, SciPy, matplotlib, and IPython. The pinned environment is specified in `analysis/all_species_enh_pro_requirements.txt`. From the project root, the prepared environment can execute the saved notebook with `.venv-enh-pro/bin/python analysis/build_all_species_enh_pro_notebook.py execute`. The executor preserves notebook parameter edits and uses its own Python executable without installing a global kernel.
 
@@ -53,6 +53,10 @@ if SNV_ONLY:
     OUTPUT = OUTPUT.with_name(OUTPUT.name + '_snv_only')
 OUTPUT.mkdir(parents=True, exist_ok=True)
 assert isinstance(DISTANCE_BP, int) and DISTANCE_BP >= 0
+WITHIN_OUTPUT = OUTPUT.with_name('results_0bp' + ('_snv_only' if SNV_ONLY else ''))
+WITHIN_OUTPUT.mkdir(parents=True, exist_ok=True)
+ANALYSES = [('Within 500 bp', DISTANCE_BP, OUTPUT),
+            ('Within annotated intervals', 0, WITHIN_OUTPUT)]
 '''), md('''## Reproducible functions
 
 The functions are embedded below so this notebook does not depend on importing the companion source. Normal reruns validate and read the prepared mapping/score caches. Set `REBUILD_MAPPINGS = True` to repeat native distance calculations and UCSC liftover locally. If the target union changes, refresh the score extraction before plotting; source and target fingerprints prevent reuse of stale annotations.
@@ -104,107 +108,114 @@ strand_coverage.to_csv(OUTPUT / 'strand_coverage.tsv', sep='\\t', index=False)
 print(f'Historical score concordance: {len(agreement):,} site records, zero discrepancies.')
 if SNV_ONLY:
     sites = sites.loc[sites.has_snv].copy()
-'''), md('''## Select proximal eQTL sites
+'''), md('''## Select eQTL sites: within 500 bp and within annotated intervals
 
-The overlap table counts sites before requiring a phyloP score. The group coverage table then separates mapping loss from absent scores. Different mapping rates can change the composition of the scored livestock subsets, so the full native eQTL sets remain in the exported annotation table.
-'''), code('''sites['near_promoter'] = sites.promoter_distance_bp.le(DISTANCE_BP)
-sites['near_enhancer'] = sites.enhancer_distance_bp.le(DISTANCE_BP)
-sites['proximity_class'] = np.select(
-    [sites.near_promoter & sites.near_enhancer, sites.near_promoter, sites.near_enhancer],
-    ['Both', 'Promoter only', 'Enhancer only'], default='Neither')
-overlap = pd.crosstab(sites.species, sites.proximity_class).reindex(SPECIES)
-display(overlap)
-main = make_memberships(sites, DISTANCE_BP)
-exclusive = make_memberships(sites, DISTANCE_BP, exclusive=True)
-coverage = main.groupby(['species','element','mapping_status','phylop_status']).size().rename('sites').reset_index()
-display(summarize(main).round(4))
-display(coverage)
-sites.to_csv(OUTPUT / 'annotated_eqtl_sites.tsv.gz', sep='\\t', index=False)
-main.to_csv(OUTPUT / 'proximal_eqtl_sites.tsv.gz', sep='\\t', index=False)
-overlap.to_csv(OUTPUT / 'overlap_counts.tsv', sep='\\t')
-coverage.to_csv(OUTPUT / 'group_coverage.tsv', sep='\\t', index=False)
-'''), md('''## Main comparison: within 500 bp of either element class
+The overlap table counts sites before requiring a phyloP score. The group coverage table then separates mapping loss from absent scores. Different mapping rates can change the composition of the scored livestock subsets, so the full native eQTL sets remain in the exported annotation table. The second version requires **native distance = 0**, meaning the reported one-base eQTL anchor overlaps the half-open promoter/enhancer interval; adjacent bases are excluded. These memberships are verified to be a subset of the 500 bp memberships, with identical scores.
+'''), code('''memberships = {}
+summaries = {}
+comparisons = {}
+for title, distance, output in ANALYSES:
+    display(Markdown(f'### {title}'))
+    annotated = sites.copy()
+    annotated['near_promoter'] = annotated.promoter_distance_bp.le(distance)
+    annotated['near_enhancer'] = annotated.enhancer_distance_bp.le(distance)
+    annotated['proximity_class'] = np.select(
+        [annotated.near_promoter & annotated.near_enhancer,
+         annotated.near_promoter, annotated.near_enhancer],
+        ['Both', 'Promoter only', 'Enhancer only'], default='Neither')
+    overlap = pd.crosstab(annotated.species, annotated.proximity_class).reindex(SPECIES)
+    group = make_memberships(annotated, distance)
+    coverage = group.groupby(['species','element','mapping_status','phylop_status']).size().rename('sites').reset_index()
+    memberships[distance] = group
+    summaries[distance] = summarize(group)
+    comparisons[distance] = compare(group)
+    display(overlap)
+    display(summaries[distance].round(4))
+    display(coverage)
+    annotated.to_csv(output / 'annotated_eqtl_sites.tsv.gz', sep='\\t', index=False)
+    group.to_csv(output / 'proximal_eqtl_sites.tsv.gz', sep='\\t', index=False)
+    overlap.to_csv(output / 'overlap_counts.tsv', sep='\\t')
+    coverage.to_csv(output / 'group_coverage.tsv', sep='\\t', index=False)
+    summaries[distance].to_csv(output / 'main_summary.tsv', sep='\\t', index=False)
+    comparisons[distance].to_csv(output / 'main_comparison.tsv', sep='\\t', index=False)
+    (output / 'selection_manifest.json').write_text(
+        json.dumps({'selection': title, 'distance_bp': distance}, indent=2) + '\\n')
+    mapping_audit.to_csv(output / 'mapping_coverage.tsv', sep='\\t', index=False)
+    strand_coverage.to_csv(output / 'strand_coverage.tsv', sep='\\t', index=False)
+membership_key = ['species', 'element', 'site_id']
+subset_check = memberships[0].merge(memberships[DISTANCE_BP][membership_key + ['phylop']],
+    on=membership_key, how='left', validate='one_to_one', suffixes=('', '_500bp'), indicator=True)
+assert subset_check['_merge'].eq('both').all()
+assert np.allclose(subset_check.phylop, subset_check.phylop_500bp, equal_nan=True, rtol=0, atol=0)
+for element, column in [('Promoter', 'promoter_distance_bp'), ('Enhancer', 'enhancer_distance_bp')]:
+    assert memberships[0].loc[memberships[0].element.eq(element), column].eq(0).all()
+'''), md('''## Distribution comparisons: within 500 bp and within annotated intervals
 
 Upper panels show Gaussian kernel densities (Scott bandwidth); lower panels show empirical cumulative distributions, which do not depend on smoothing. Axes include the full observed score range and are shared across species. Negative and zero scores are retained. Counts label scored, unique genomic sites. Solid dark lines represent promoters; dashed orange lines represent enhancers.
 
 The table reports the promoter-minus-enhancer median difference, the probability that a random promoter score exceeds a random enhancer score (ties contribute one half), and the maximum ECDF separation (KS distance). These are **descriptive effect sizes**. No independent-site P values are interpreted: sites can be linked, and the main groups overlap. Positive median differences and probabilities above 0.5 indicate higher promoter scores.
-'''), code('''main_summary = summarize(main)
-main_comparison = compare(main)
-display(main_comparison.round(4))
-plot_distributions(main, OUTPUT, 'phylop_promoter_vs_enhancer')
-display(Image(filename=str(OUTPUT / 'phylop_promoter_vs_enhancer.png'), width=1100))
-main_summary.to_csv(OUTPUT / 'main_summary.tsv', sep='\\t', index=False)
-main_comparison.to_csv(OUTPUT / 'main_comparison.tsv', sep='\\t', index=False)
-'''), md('''## Sensitivity: promoter-only versus enhancer-only sites
-
-Remove every native site within the distance threshold of both element classes, then compare the remaining scored sites. This removes shared membership while preserving the same species, assemblies, score source, and site-counting rule. Linkage disequilibrium and annotation differences still apply.
-'''), code('''exclusive_summary = summarize(exclusive)
-exclusive_comparison = compare(exclusive)
-display(exclusive_summary.round(4))
-display(exclusive_comparison.round(4))
-plot_distributions(exclusive, OUTPUT, 'phylop_promoter_vs_enhancer_exclusive')
-display(Image(filename=str(OUTPUT / 'phylop_promoter_vs_enhancer_exclusive.png'), width=1100))
-exclusive.to_csv(OUTPUT / 'exclusive_eqtl_sites.tsv.gz', sep='\\t', index=False)
-exclusive_summary.to_csv(OUTPUT / 'exclusive_summary.tsv', sep='\\t', index=False)
-exclusive_comparison.to_csv(OUTPUT / 'exclusive_comparison.tsv', sep='\\t', index=False)
+'''), code('''for title, distance, output in ANALYSES:
+    display(Markdown(f'### {title}'))
+    display(comparisons[distance].round(4))
+    plot_distributions(memberships[distance], output, 'phylop_promoter_vs_enhancer')
+    display(Image(filename=str(output / 'phylop_promoter_vs_enhancer.png'), width=1100))
 '''), md('''## Vertical split densities (R / ggplot2)
 
 The R script `analysis/plot_all_species_enh_pro_eqtls.R` draws all six species/element groups using the project's eQTL colors: **human firebrick1**, **cattle purple**, and **pig royalblue1**, from `color_key` in `figures3and4.ipynb`. Running this cell requires R with ggplot2 and jsonlite.
 
 For each species, **promoter density extends left and enhancer density extends right from the same vertical edge**. PhyloP is on the vertical axis; horizontal width represents probability density. Promoter outlines are solid and enhancer outlines are dashed, with the same species fill color on both sides.
 
-Gaussian KDEs share one bandwidth within each species (`bw.nrd0` on pooled unique native sites). Each group integrates to one, and all six groups use the same width scale. The primary view displays scores from −4 to 4; **all finite scores contribute to each KDE**, without trimming or renormalizing the displayed portion. Companion plots show the full score range and Gaussian tails. Counts and medians are checked against the preceding tables, and the density integrals are checked numerically. PNG/PDF exports, density coordinates, the figure legend, and the R environment record are saved under `OUTPUT / 'density_plots'`.
-'''), code('''subprocess.run(['Rscript', str(ROOT / 'analysis/plot_all_species_enh_pro_eqtls.R'), str(OUTPUT)], check=True)
-for title, stem in [('Main comparison', 'phylop_split_density'),
-                    ('Exclusive-group sensitivity', 'phylop_split_density_exclusive')]:
+Gaussian KDEs share one bandwidth within each species (`bw.nrd0` on pooled unique native sites). Each group integrates to one, and all six groups within a plot use the same width scale. The primary view displays scores from −4 to 4; **all finite scores contribute to each KDE**, without trimming or renormalizing the displayed portion. Companion plots show the full score range and Gaussian tails. Bandwidths and width scales are estimated separately for the 500 bp and interval-overlap versions. Counts and medians are checked against the preceding tables, and the density integrals are checked numerically. PNG/PDF exports, density coordinates, the figure legend, and the R environment record are saved in each version's `density_plots` directory.
+'''), code('''for title, distance, output in ANALYSES:
+    subprocess.run(['Rscript', str(ROOT / 'analysis/plot_all_species_enh_pro_eqtls.R'), str(output)], check=True)
     display(Markdown(f'### {title}'))
-    display(Image(filename=str(OUTPUT / 'density_plots' / f'{stem}.png'), width=1100))
+    display(Image(filename=str(output / 'density_plots' / 'phylop_split_density.png'), width=1100))
 '''), md('''### Full score range
 
 These companion views show the complete score range and Gaussian tails using the same density estimates as above.
-'''), code('''for title, stem in [('Main comparison', 'phylop_split_density'),
-                    ('Exclusive-group sensitivity', 'phylop_split_density_exclusive')]:
+'''), code('''for title, distance, output in ANALYSES:
     display(Markdown(f'**{title}**'))
-    display(Image(filename=str(OUTPUT / 'density_plots' / f'{stem}_full_range.png'), width=1100))
+    display(Image(filename=str(output / 'density_plots' / 'phylop_split_density_full_range.png'), width=1100))
 '''), md('''## Category summary tables
 
-These tables use the **main groups**: a site within 500 bp of both a promoter and an enhancer contributes to both columns. Rows are species and columns are element classes. Means and proportions use all finite phyloP scores, including scores outside the plotted central range. Sites without a phyloP score are excluded from both calculations; the denominator of each proportion is the number of scored sites in that category, as reported above.
-'''), code('''scored_main = main.loc[np.isfinite(main.phylop)].copy()
-category_stats = scored_main.assign(at_least_2_27=scored_main.phylop.ge(2.27)).groupby(
-    ['species', 'element']).agg(mean_phylop=('phylop', 'mean'),
-                               proportion_ge_2_27=('at_least_2_27', 'mean'))
-mean_phylop_table = category_stats.mean_phylop.unstack('element').reindex(
-    index=list(SPECIES), columns=['Promoter', 'Enhancer'])
-proportion_phylop_table = category_stats.proportion_ge_2_27.unstack('element').reindex(
-    index=list(SPECIES), columns=['Promoter', 'Enhancer'])
-for table in [mean_phylop_table, proportion_phylop_table]:
-    table.index.name = 'Species'
-    table.columns.name = None
-    assert table.shape == (3, 2) and table.notna().all().all()
-display(Markdown('### Mean phyloP score'))
-display(mean_phylop_table.round(4))
-display(Markdown('### Proportion with phyloP ≥ 2.27'))
-display(proportion_phylop_table.round(4))
-mean_phylop_table.to_csv(OUTPUT / 'mean_phylop_by_category.tsv', sep='\\t')
-proportion_phylop_table.to_csv(OUTPUT / 'proportion_phylop_ge_2_27_by_category.tsv', sep='\\t')
+Each version has two **3 × 2 tables**, with species as rows and element classes as columns. A site qualifying for both classes contributes to both columns. Means and proportions use all finite phyloP scores, including scores outside the plotted central range. Sites without a phyloP score are excluded from both calculations; the denominator of each proportion is the number of scored sites in that category, as reported above.
+'''), code('''for title, distance, output in ANALYSES:
+    display(Markdown(f'### {title}'))
+    scored = memberships[distance].loc[np.isfinite(memberships[distance].phylop)].copy()
+    category_stats = scored.assign(at_least_2_27=scored.phylop.ge(2.27)).groupby(
+        ['species', 'element']).agg(mean_phylop=('phylop', 'mean'),
+                                   proportion_ge_2_27=('at_least_2_27', 'mean'))
+    for label, metric, filename in [
+        ('Mean phyloP score', 'mean_phylop', 'mean_phylop_by_category.tsv'),
+        ('Proportion with phyloP ≥ 2.27', 'proportion_ge_2_27', 'proportion_phylop_ge_2_27_by_category.tsv')]:
+        table = category_stats[metric].unstack('element').reindex(
+            index=list(SPECIES), columns=['Promoter', 'Enhancer'])
+        table.index.name = 'Species'
+        table.columns.name = None
+        assert table.shape == (3, 2) and table.notna().all().all()
+        display(Markdown(f'**{label}**'))
+        display(table.round(4))
+        table.to_csv(output / filename, sep='\\t')
 '''), md('''## Findings and reproducibility
 
 The conclusions below describe the scored subsets. They do not establish that regulatory class causes a conservation difference, or that scores measure selection on the eQTL allele itself. Annotation tissue coverage, eQTL discovery/fine-mapping, and cross-species mappability can affect these distributions.
-'''), code('''for row in main_comparison.itertuples():
-    sensitivity = exclusive_comparison.set_index('species').loc[row.species]
-    display(Markdown(f"**{row.species}:** promoter minus enhancer median phyloP = "
-        f"{row.median_difference:.3f}; P(promoter > enhancer), with half-weight ties = "
-        f"{row.probability_promoter_higher:.3f}. Exclusive-group median difference = "
-        f"{sensitivity.median_difference:.3f}."))
+'''), code('''for title, distance, output in ANALYSES:
+    display(Markdown(f'### {title}'))
+    for row in comparisons[distance].itertuples():
+        display(Markdown(f"**{row.species}:** promoter minus enhancer median phyloP = "
+            f"{row.median_difference:.3f}; P(promoter > enhancer), with half-weight ties = "
+            f"{row.probability_promoter_higher:.3f}."))
 import importlib.metadata
 environment = {'python': sys.version, 'platform': platform.platform(),
     'packages': {p: importlib.metadata.version(p) for p in ['numpy','pandas','scipy','matplotlib','nbformat','nbclient']},
-    'distance_bp': DISTANCE_BP, 'snv_only': SNV_ONLY,
+    'distance_thresholds_bp': [DISTANCE_BP, 0], 'snv_only': SNV_ONLY,
     'input_manifest_sha256': sha256(CACHE / 'input_manifest.json'),
     'score_manifest_sha256': sha256(CACHE / 'phylop_manifest.json')}
-(OUTPUT / 'run_manifest.json').write_text(json.dumps(environment, indent=2) + '\\n')
+for title, distance, output in ANALYSES:
+    run = dict(environment, distance_bp=distance, selection=title)
+    (output / 'run_manifest.json').write_text(json.dumps(run, indent=2) + '\\n')
 display(environment)
-print('Saved tables and PNG/PDF figures to:', OUTPUT)
+print('Saved tables and PNG/PDF figures to:', OUTPUT, 'and', WITHIN_OUTPUT)
 '''), md('''### Refreshing source data
 
 1. Run `analysis/all_species_enh_pro_eqtls.py` to rebuild native distances, single-base mappings, fingerprints, and `cache/targets_hg38.bed`.
