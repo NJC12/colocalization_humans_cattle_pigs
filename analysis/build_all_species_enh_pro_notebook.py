@@ -166,6 +166,27 @@ These companion views show the complete score range and Gaussian tails using the
                     ('Exclusive-group sensitivity', 'phylop_split_density_exclusive')]:
     display(Markdown(f'**{title}**'))
     display(Image(filename=str(OUTPUT / 'density_plots' / f'{stem}_full_range.png'), width=1100))
+'''), md('''## Category summary tables
+
+These tables use the **main groups**: a site within 500 bp of both a promoter and an enhancer contributes to both columns. Rows are species and columns are element classes. Means and proportions use all finite phyloP scores, including scores outside the plotted central range. Sites without a phyloP score are excluded from both calculations; the denominator of each proportion is the number of scored sites in that category, as reported above.
+'''), code('''scored_main = main.loc[np.isfinite(main.phylop)].copy()
+category_stats = scored_main.assign(at_least_2_27=scored_main.phylop.ge(2.27)).groupby(
+    ['species', 'element']).agg(mean_phylop=('phylop', 'mean'),
+                               proportion_ge_2_27=('at_least_2_27', 'mean'))
+mean_phylop_table = category_stats.mean_phylop.unstack('element').reindex(
+    index=list(SPECIES), columns=['Promoter', 'Enhancer'])
+proportion_phylop_table = category_stats.proportion_ge_2_27.unstack('element').reindex(
+    index=list(SPECIES), columns=['Promoter', 'Enhancer'])
+for table in [mean_phylop_table, proportion_phylop_table]:
+    table.index.name = 'Species'
+    table.columns.name = None
+    assert table.shape == (3, 2) and table.notna().all().all()
+display(Markdown('### Mean phyloP score'))
+display(mean_phylop_table.round(4))
+display(Markdown('### Proportion with phyloP ≥ 2.27'))
+display(proportion_phylop_table.round(4))
+mean_phylop_table.to_csv(OUTPUT / 'mean_phylop_by_category.tsv', sep='\\t')
+proportion_phylop_table.to_csv(OUTPUT / 'proportion_phylop_ge_2_27_by_category.tsv', sep='\\t')
 '''), md('''## Findings and reproducibility
 
 The conclusions below describe the scored subsets. They do not establish that regulatory class causes a conservation difference, or that scores measure selection on the eQTL allele itself. Annotation tissue coverage, eQTL discovery/fine-mapping, and cross-species mappability can affect these distributions.
