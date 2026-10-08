@@ -147,23 +147,25 @@ display(Image(filename=str(OUTPUT / 'phylop_promoter_vs_enhancer_exclusive.png')
 exclusive.to_csv(OUTPUT / 'exclusive_eqtl_sites.tsv.gz', sep='\\t', index=False)
 exclusive_summary.to_csv(OUTPUT / 'exclusive_summary.tsv', sep='\\t', index=False)
 exclusive_comparison.to_csv(OUTPUT / 'exclusive_comparison.tsv', sep='\\t', index=False)
-'''), md('''## Box-and-whisker plots (R / ggplot2)
+'''), md('''## Vertical split densities (R / ggplot2)
 
 The R script `analysis/plot_all_species_enh_pro_eqtls.R` draws all six species/element groups using the project's eQTL colors: **human firebrick1**, **cattle purple**, and **pig royalblue1**, from `color_key` in `figures3and4.ipynb`. Running this cell requires R with ggplot2 and jsonlite.
 
-Boxes span the interquartile range, with a line at the median; whiskers reach the most extreme observations within 1.5 × IQR. The primary views show the complete whisker range and omit outlier glyphs. **Every finite score contributes to the box statistics.** Companion full-range plots below show the outliers. Counts and medians are checked against the preceding analysis tables. PNG/PDF exports, the figure legend, box statistics, and the R environment record are saved under `OUTPUT / 'boxplots'`.
-'''), code('''subprocess.run(['Rscript', str(ROOT / 'analysis/plot_all_species_enh_pro_eqtls.R'), str(OUTPUT)], check=True)
-for title, stem in [('Main comparison', 'phylop_boxplots'),
-                    ('Exclusive-group sensitivity', 'phylop_boxplots_exclusive')]:
-    display(Markdown(f'### {title}'))
-    display(Image(filename=str(OUTPUT / 'boxplots' / f'{stem}.png'), width=1100))
-'''), md('''### Full score range, including outliers
+For each species, **promoter density extends left and enhancer density extends right from the same vertical edge**. PhyloP is on the vertical axis; horizontal width represents probability density. Promoter outlines are solid and enhancer outlines are dashed, with the same species fill color on both sides.
 
-These companion views retain the complete observed score range and show outlying observations; the boxes use the same data as above.
-'''), code('''for title, stem in [('Main comparison', 'phylop_boxplots'),
-                    ('Exclusive-group sensitivity', 'phylop_boxplots_exclusive')]:
+Gaussian KDEs share one bandwidth within each species (`bw.nrd0` on pooled unique native sites). Each group integrates to one, and all six groups use the same width scale. The primary view displays scores from −4 to 4; **all finite scores contribute to each KDE**, without trimming or renormalizing the displayed portion. Companion plots show the full score range and Gaussian tails. Counts and medians are checked against the preceding tables, and the density integrals are checked numerically. PNG/PDF exports, density coordinates, the figure legend, and the R environment record are saved under `OUTPUT / 'density_plots'`.
+'''), code('''subprocess.run(['Rscript', str(ROOT / 'analysis/plot_all_species_enh_pro_eqtls.R'), str(OUTPUT)], check=True)
+for title, stem in [('Main comparison', 'phylop_split_density'),
+                    ('Exclusive-group sensitivity', 'phylop_split_density_exclusive')]:
+    display(Markdown(f'### {title}'))
+    display(Image(filename=str(OUTPUT / 'density_plots' / f'{stem}.png'), width=1100))
+'''), md('''### Full score range
+
+These companion views show the complete score range and Gaussian tails using the same density estimates as above.
+'''), code('''for title, stem in [('Main comparison', 'phylop_split_density'),
+                    ('Exclusive-group sensitivity', 'phylop_split_density_exclusive')]:
     display(Markdown(f'**{title}**'))
-    display(Image(filename=str(OUTPUT / 'boxplots' / f'{stem}_full_range.png'), width=1100))
+    display(Image(filename=str(OUTPUT / 'density_plots' / f'{stem}_full_range.png'), width=1100))
 '''), md('''## Findings and reproducibility
 
 The conclusions below describe the scored subsets. They do not establish that regulatory class causes a conservation difference, or that scores measure selection on the eQTL allele itself. Annotation tissue coverage, eQTL discovery/fine-mapping, and cross-species mappability can affect these distributions.
