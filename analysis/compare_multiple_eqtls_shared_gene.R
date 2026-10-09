@@ -275,6 +275,45 @@ add_coloc_distance <- function(x, calls, limit = distance_limit_bp) {
   x
 }
 
+# %% Native promoter and enhancer interval membership
+regulatory_flags <- function(distance) {
+  list(proximal = distance <= 500L, within = distance == 0L)
+}
+add_regulatory_annotations <- function(x) {
+  # BED anchors and regulatory intervals are zero-based, half-open. Distances
+  # count nearest occupied bases: overlap=0 and immediate adjacency=1.
+  for (label in c("promoter", "enhancer")) {
+    suffix <- if (label == "promoter") "pro" else "enh"
+    distance <- rep(Inf, nrow(x))
+    for (i in seq_len(nrow(species_config))) {
+      cfg <- species_config[i]
+      bed <- fread(file.path(input_dir, paste0(cfg$prefix, suffix, ".tsv")))
+      stopifnot(all(!is.na(bed$chr)), all(is.finite(bed$start)),
+                all(is.finite(bed$end)), all(bed$start >= 0), all(bed$end > bed$start))
+      for (chromosome in unique(x[species == cfg$species, chr])) {
+        ids <- which(x$species == cfg$species & x$chr == chromosome)
+        intervals <- bed[chr == chromosome][order(start, end)]
+        if (!nrow(intervals)) next
+        starts <- intervals$start
+        ends <- cummax(intervals$end)
+        point <- x$start[ids]
+        left <- findInterval(point, starts)
+        right <- left + 1L
+        dl <- dr <- rep(Inf, length(ids))
+        valid <- left > 0L
+        dl[valid] <- pmax(0, point[valid] - ends[left[valid]] + 1L)
+        valid <- right <= length(starts)
+        dr[valid] <- starts[right[valid]] - point[valid]
+        distance[ids] <- pmin(dl, dr)
+      }
+    }
+    flags <- regulatory_flags(distance)
+    x[, (paste0(label, "_proximal")) := flags$proximal]
+    x[, (paste0(label, "_within")) := flags$within]
+  }
+  x
+}
+
 # %% Conservation joins through the validated local mappings
 add_conservation <- function(x) {
   maps <- fread(file.path(conservation_dir, "mapped_sites.tsv.gz"),
@@ -304,7 +343,9 @@ build_source_manifest <- function(backbone) {
   manifest <- rbindlist(lapply(seq_len(nrow(species_config)), function(i) {
     cfg <- species_config[i]
     rbind(source_record(file.path(input_dir, paste0(cfg$prefix, "eqtls_all_fm.tsv")), "association_universe", cfg$species),
-          source_record(file.path(input_dir, paste0(cfg$prefix, "enloc.tsv")), "colocalization_calls", cfg$species))
+          source_record(file.path(input_dir, paste0(cfg$prefix, "enloc.tsv")), "colocalization_calls", cfg$species),
+          source_record(file.path(input_dir, paste0(cfg$prefix, "pro.tsv")), "promoter_intervals", cfg$species),
+          source_record(file.path(input_dir, paste0(cfg$prefix, "enh.tsv")), "enhancer_intervals", cfg$species))
   }))
   manifest <- rbind(manifest, source_record(human_tar, "human_marginal_archive", "Human"),
         source_record(cattle_original, "original_cattle_annotations", "Cattle"))
@@ -376,6 +417,7 @@ run_assembly <- function(pilot = FALSE) {
   x <- annotate_associations(backbone, annotations)
   calls <- load_colocalizations()
   x <- add_coloc_distance(x, calls)
+  x <- add_regulatory_annotations(x)
   x <- add_conservation(x)
   checks <- verify_output(x, backbone, calls)
   qc <- x[, .(associations = .N, beta_available = sum(!is.na(beta)), maf_available = sum(!is.na(maf)),
@@ -388,7 +430,8 @@ run_assembly <- function(pilot = FALSE) {
   columns <- c("species", "native_build", "tissue", "gene", "chr", "start", "end", "pos", "a1", "a2", "variant", "pip", "cluster_pip",
       "beta", "abs_beta", "maf", "pig_alt_af", "tss_pos", "tss_distance_bp", "abs_tss_distance_bp", "cached_tss_distance_bp",
       "source_pair_tss_distance_bp", "phylop", "distance_to_coloc_bp", "nearest_coloc_pos", "beta_status", "beta_source",
-      "maf_status", "maf_source", "tss_source", "coloc_status", "hg38_chr", "hg38_start", "hg38_end", "mapping_status", "mapping_strand", "phylop_status")
+      "maf_status", "maf_source", "tss_source", "coloc_status", "hg38_chr", "hg38_start", "hg38_end", "mapping_status", "mapping_strand", "phylop_status",
+      "promoter_proximal", "enhancer_proximal", "promoter_within", "enhancer_within")
   output <- x[, ..columns]
   output[, `:=`(species_order = match(species, species_config$species), chr_order = suppressWarnings(as.integer(sub("^chr", "", chr))))]
   setorderv(output, c("species_order", "tissue", "gene", "chr_order", "chr", "pos", "a1", "a2"), na.last = TRUE)
@@ -400,6 +443,10 @@ run_assembly <- function(pilot = FALSE) {
             identical(restored[, ..association_key], output[, ..association_key]))
   for (column in c("beta", "abs_beta", "maf", "pig_alt_af", "tss_distance_bp", "phylop", "distance_to_coloc_bp"))
     stopifnot(isTRUE(all.equal(as.numeric(restored[[column]]), as.numeric(output[[column]]), tolerance = 1e-13)))
+  for (column in c("promoter_proximal", "enhancer_proximal", "promoter_within", "enhancer_within"))
+    stopifnot(identical(restored[[column]], output[[column]]))
+  stopifnot(all(!output$promoter_within | output$promoter_proximal),
+            all(!output$enhancer_within | output$enhancer_proximal))
   fwrite(qc, file.path(destination, "annotation_qc.tsv"), sep = "\t", na = "NA")
   fwrite(missingness, file.path(destination, "annotation_status_counts.tsv"), sep = "\t", na = "NA")
   fwrite(checks, file.path(destination, "validation.tsv"), sep = "\t")
@@ -412,7 +459,8 @@ run_assembly <- function(pilot = FALSE) {
       definitions = list(beta = "original marginal association slope; no stepwise/EUR fallback",
          maf = "minor allele frequency; pig=min(af,1-af)", tss = "native variant position minus eGene TSS; genomic sign",
          coloc = "minimum native point distance in same species/chromosome/tissue/eGene; <=10000 bp inclusive",
-         phylop = "hg38 Zoonomia phyloP241wayBW; uniquely mapped livestock homologous base")),
+         phylop = "hg38 Zoonomia phyloP241wayBW; uniquely mapped livestock homologous base",
+         regulatory = "native one-base anchor vs pooled tissue regulatory BED intervals; proximal <=500bp inclusive; within=overlap; categories may overlap; absent chromosome intervals give FALSE")),
       file.path(destination, "run_manifest.json"), auto_unbox = TRUE, pretty = TRUE)
   cat("Wrote", nrow(output), "associations in", round(elapsed, 1), "seconds:\n", tsv, "\n")
   print(summary)

@@ -1,5 +1,10 @@
 source("analysis/compare_multiple_eqtls_shared_gene.R")
 
+# Inclusive regulatory thresholds and missing annotation handling.
+flags <- regulatory_flags(c(0, 1, 499, 500, 501, Inf, NA_real_))
+stopifnot(identical(flags$proximal, c(TRUE, TRUE, TRUE, TRUE, FALSE, FALSE, NA)),
+          identical(flags$within, c(TRUE, FALSE, FALSE, FALSE, FALSE, FALSE, NA)))
+
 # Exact coordinate boundaries, group isolation, deduplication, and tie handling.
 toy <- data.table(species = "Human", tissue = "A", gene = "G", chr = "chr1",
                   pos = c(100000L, 109999L, 110000L, 110001L, 100001L, 95000L))
