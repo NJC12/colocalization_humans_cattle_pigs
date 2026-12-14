@@ -25,7 +25,7 @@ The six regulatory annotation unions are identical to the preceding eQTL analysi
 
 Scores are the same **hg38 Zoonomia 241-mammal phyloP track** used previously. Livestock comparisons describe conservation among uniquely aligned human homologs, not lineage-specific scores. Native annotation coverage, cross-species mappability, and annotation definitions differ by species. Missing scores are never replaced by zero; negative scores (including −1) are retained.
 
-All normal notebook execution is local. The complete extracted target scores, native per-base mappings/scores, original interval IDs, manifests, and per-interval summaries are retained under `notebook/results/all_species_enh_pro_all_loci/`. The project environment `.venv-enh-pro/` supplies Python; R requires the existing ggplot2 and jsonlite packages.
+All normal notebook execution is local. The complete extracted target scores, native per-base mappings/scores, original interval IDs, manifests, and per-interval summaries are retained under `notebook/results/all_species_enh_pro_all_loci/`. The project environment `.venv-enh-pro/` supplies Python; R requires the existing ggplot2 and jsonlite packages. A separate section below examines human fine-mapped eQTL associations: the colocalizing fraction by variant age, across all variants and promoter/enhancer-proximal subsets.
 '''), code('''from pathlib import Path
 import json, sys, subprocess
 import numpy as np
@@ -124,6 +124,86 @@ assert np.isclose(bases.phylop.max(),example.max_phylop)
 display(Markdown(f'**Example locus: `{interval_id}`**'))
 display(bases.head(10))
 print('Mean:',bases.phylop.mean(),'Maximum:',bases.phylop.max())
+'''), md('''## Human eQTL colocalizing fraction by variant age
+
+Each **eQTL locus is one variant–eGene–tissue association** in the existing human fine-mapped eQTL callset (`heqtls_all_fm.tsv`). The same variant can count in multiple genes or tissues. This section uses eQTL associations rather than the annotation intervals or individual bases in the conservation analysis above.
+
+An association is colocalizing if at least one existing GWAS–eQTL colocalization (`henloc.tsv`, retaining its original call thresholds) has the **same eGene, tissue, and chromosome**, at an absolute native hg38 point distance **≤10,000 bp**. Multiple nearby calls still contribute one success. Nearby calls need not have the same alleles as the eQTL variant. Nearest eligible distances are recomputed without censoring, so changing the cutoff below works in either direction.
+
+Three colored series show all associations (red), promoter-proximal associations (blue), and enhancer-proximal associations (orange) on one panel. Estimates are offset side by side within each age bin; lines connect estimates within each category. Proximity uses the same pooled native hg38 regulatory intervals as the other analyses: distance to the nearest occupied interval base **≤500 bp**, inclusive, with interval overlap at distance zero. **An eQTL within 10,000 bp of any annotated TSS cannot enter the enhancer category.** Eligible enhancers must therefore be within 500 bp of an enhancer and strictly farther than 10,000 bp from the nearest TSS, regardless of their eGene. Nearest-TSS distances are recomputed from native single-base `htss.tsv` annotations and checked against the source eQTL distances. Missing nearest-TSS distances cannot establish enhancer eligibility and are excluded from that category. The separate enhancer-exclusion table reports these removals. Promoter membership still depends on promoter proximity.
+
+Ages are cached allele-aware hg38-to-hg19 Atlas `AgeMedian_Jnt` estimates in generations. Only positive finite matched autosomal SNV ages enter bin numerators or denominators; missing ages remain in the coverage and association tables. No phyloP, beta, or MAF availability filter is imposed.
+
+**Five equal-count bins** are derived from all age-matched eQTL associations and shared across categories and distance cutoffs. Bins are left-closed/right-open; tied ages stay together, so counts can differ slightly. The plot abbreviates and rounds age boundaries; the displayed summary table retains exact edges. Each plotted fraction is colocalizing associations divided by all usable-age associations in that category/bin. The colored table below each plot gives denominators in bin order. Error bars are **95% Wilson binomial intervals**, descriptive under an independent-association model; they do not account for repeated variants, linked loci, or dependence across tissues. All four plots use the same y-axis limits (0–30%).
+'''), code('''import human_eqtl_age_coloc as age_coloc
+AGE_BIN_COUNT = 5
+COLOC_DISTANCE_BP = 10_000  # Inclusive; change and rerun this cell.
+REGULATORY_PROXIMITY_BP = 500  # Inclusive; annotations may overlap.
+ENHANCER_TSS_EXCLUSION_BP = 10_000  # Inclusive exclusion near ANY TSS; independent of coloc cutoff.
+AGE_PLOT_Y_MAX = .30
+AGE_OUTPUT = RESULTS/'human_eqtl_age_coloc'
+age_summary, age_coverage = age_coloc.run(
+    n_bins=AGE_BIN_COUNT, coloc_distance_bp=COLOC_DISTANCE_BP,
+    proximity_bp=REGULATORY_PROXIMITY_BP, unit='association', style='interval',
+    output=AGE_OUTPUT, y_max=AGE_PLOT_Y_MAX, enhancer_tss_exclusion_bp=ENHANCER_TSS_EXCLUSION_BP)
+display(age_coverage)
+display(pd.read_csv(AGE_OUTPUT/'enhancer_tss_exclusion.tsv',sep='\\t'))
+display(Image(filename=str(AGE_OUTPUT/'colocalizing_fraction_by_age.png'),width=1150))
+display(age_summary[['panel','age_lower','age_upper','denominator','colocalizing',
+                     'fraction','wilson_lower','wilson_upper']])
+display(Markdown('PNG/PDF, exact bin summaries, age coverage, uncensored nearest eligible colocalization '
+                 'distances, regulatory distances, association membership, and source fingerprints are saved '
+                 'in `results/human_eqtl_age_coloc/`.'))
+'''), md('''### Companion version: colocalization within 5 kb
+
+This second version changes only the colocalization distance cutoff to **≤5,000 bp**, inclusive. The eQTL associations, same-eGene/tissue/chromosome matching, five age-bin boundaries, promoter/enhancer proximity definitions, and age availability rules are identical to the 10 kb version. Both versions use the same y-axis limits. Numerators can decrease; denominators remain identical. Error bars are again 95% Wilson binomial intervals.
+'''), code('''COLOC_DISTANCE_5KB_BP = 5_000
+AGE_OUTPUT_5KB = RESULTS/'human_eqtl_age_coloc_5kb'
+shared_age_edges = np.r_[age_summary.loc[age_summary.panel.eq('All variants'), 'age_lower'], np.inf]
+shared_y_max = AGE_PLOT_Y_MAX
+age_summary_5kb, age_coverage_5kb = age_coloc.run(
+    age_edges=shared_age_edges, coloc_distance_bp=COLOC_DISTANCE_5KB_BP,
+    proximity_bp=REGULATORY_PROXIMITY_BP, unit='association', style='interval',
+    output=AGE_OUTPUT_5KB, y_max=shared_y_max, enhancer_tss_exclusion_bp=ENHANCER_TSS_EXCLUSION_BP)
+pd.testing.assert_frame_equal(age_coverage_5kb, age_coverage)
+pd.testing.assert_frame_equal(
+    age_summary_5kb[['panel','bin_index','age_lower','age_upper','denominator']],
+    age_summary[['panel','bin_index','age_lower','age_upper','denominator']])
+assert (age_summary_5kb.colocalizing <= age_summary.colocalizing).all()
+display(Image(filename=str(AGE_OUTPUT_5KB/'colocalizing_fraction_by_age.png'),width=1150))
+display(age_summary_5kb[['panel','age_lower','age_upper','denominator','colocalizing',
+                         'fraction','wilson_lower','wilson_upper']])
+display(Markdown('The 5 kb PNG/PDF, exact summaries, coverage, association records, and source '
+                 'fingerprints are saved separately in `results/human_eqtl_age_coloc_5kb/`.'))
+'''), md('''### Ten equal-count age bins: 10 kb and 5 kb
+
+These two additional plots double the number of equal-count bins from five to **ten**. Boundaries are computed from the same full set of usable-age eQTL associations, then reused for all categories and both distance cutoffs. The cutoffs change only the colocalizing numerators. Proximity, age availability, category colors, connecting lines, 95% Wilson intervals, and y-axis limits match the five-bin versions.
+'''), code('''AGE_BIN_COUNT_DETAILED = 2*AGE_BIN_COUNT
+AGE_OUTPUT_10BINS = RESULTS/'human_eqtl_age_coloc_10bins'
+AGE_OUTPUT_5KB_10BINS = RESULTS/'human_eqtl_age_coloc_5kb_10bins'
+age_summary_10bins, age_coverage_10bins = age_coloc.run(
+    n_bins=AGE_BIN_COUNT_DETAILED, coloc_distance_bp=COLOC_DISTANCE_BP,
+    proximity_bp=REGULATORY_PROXIMITY_BP, unit='association', style='interval',
+    output=AGE_OUTPUT_10BINS, y_max=AGE_PLOT_Y_MAX, enhancer_tss_exclusion_bp=ENHANCER_TSS_EXCLUSION_BP)
+shared_detailed_edges = np.r_[age_summary_10bins.loc[
+    age_summary_10bins.panel.eq('All variants'), 'age_lower'], np.inf]
+age_summary_5kb_10bins, age_coverage_5kb_10bins = age_coloc.run(
+    age_edges=shared_detailed_edges, coloc_distance_bp=COLOC_DISTANCE_5KB_BP,
+    proximity_bp=REGULATORY_PROXIMITY_BP, unit='association', style='interval',
+    output=AGE_OUTPUT_5KB_10BINS, y_max=AGE_PLOT_Y_MAX, enhancer_tss_exclusion_bp=ENHANCER_TSS_EXCLUSION_BP)
+pd.testing.assert_frame_equal(age_coverage_10bins, age_coverage)
+pd.testing.assert_frame_equal(age_coverage_5kb_10bins, age_coverage)
+pd.testing.assert_frame_equal(
+    age_summary_10bins[['panel','bin_index','age_lower','age_upper','denominator']],
+    age_summary_5kb_10bins[['panel','bin_index','age_lower','age_upper','denominator']])
+assert (age_summary_5kb_10bins.colocalizing <= age_summary_10bins.colocalizing).all()
+for label, directory, table in [('10 kb',AGE_OUTPUT_10BINS,age_summary_10bins),
+                              ('5 kb',AGE_OUTPUT_5KB_10BINS,age_summary_5kb_10bins)]:
+    display(Markdown(f'**{label}: ten age bins**'))
+    display(Image(filename=str(directory/'colocalizing_fraction_by_age.png'),width=1150))
+    display(table[['panel','age_lower','age_upper','denominator','colocalizing',
+                   'fraction','wilson_lower','wilson_upper']])
+'''), md('''## Findings and reproducibility
 '''), md('''## Findings and reproducibility
 
 Interpret promoter/enhancer differences within species, with explicit attention to mapping coverage. This is a base-weighted background conservation comparison; it does not isolate selection on eQTL alleles or show that regulatory class causes conservation differences. Annotation definitions/tissue coverage and alignability can affect the comparisons. The exact-score frequencies and native base caches permit later locus-weighted summaries, threshold changes, subregion analyses, and maxima without re-extracting the O2 track.
@@ -139,7 +219,12 @@ run = {'python':sys.version,'platform':platform.platform(),
        'score_manifest_sha256':analysis.sha256(CACHE/'score_manifest.json'),
        'native_score_manifest_sha256':analysis.sha256(CACHE/'native_score_manifest.json'),
        'analysis_script_sha256':analysis.sha256(ROOT/'analysis/all_species_enh_pro_all_loci.py'),
-       'R_script_sha256':analysis.sha256(ROOT/'analysis/plot_all_species_enh_pro_all_loci.R')}
+       'R_script_sha256':analysis.sha256(ROOT/'analysis/plot_all_species_enh_pro_all_loci.R'),
+       'human_eqtl_age_script_sha256':analysis.sha256(ROOT/'analysis/human_eqtl_age_coloc.py'),
+       'human_eqtl_age_run_manifest_sha256':analysis.sha256(AGE_OUTPUT/'run_manifest.json'),
+       'human_eqtl_age_5kb_run_manifest_sha256':analysis.sha256(AGE_OUTPUT_5KB/'run_manifest.json'),
+       'human_eqtl_age_10bins_run_manifest_sha256':analysis.sha256(AGE_OUTPUT_10BINS/'run_manifest.json'),
+       'human_eqtl_age_5kb_10bins_run_manifest_sha256':analysis.sha256(AGE_OUTPUT_5KB_10BINS/'run_manifest.json')}
 (RESULTS/'run_manifest.json').write_text(json.dumps(run,indent=2)+'\\n')
 display(run)
 ''')]

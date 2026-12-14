@@ -49,8 +49,63 @@ check_pairs <- function(figures) {
   }
 }
 
+# Inclusive boundaries, signed distances, overlap, repeated records, and unknown membership.
+regulatory_toy <- list(retained = "toy",
+  raw = list(toy = data.table(file = "toy", chr = "chr1", start = c(0:6, 0L),
+    end = c(1:7, 1L), alleles = "AC", pro_dist = c(-500, 501, 0, NA, NA, 501, 900, 900),
+    enh_dist = c(501, -500, 500, 0, 501, NA, 900, 900))),
+  matched = data.table(file = "toy", chr = "chr1", start = 0:6, end = 1:7,
+    alleles = "AC", variant_set = "Toy", age_median_joint_generations = 10^(0:6)))
+regulatory_toy_results <- make_regulatory_age_data(regulatory_toy)
+stopifnot(identical(sort(regulatory_toy_results$memberships[regulatory_group == "Promoter proximal", start]), c(0L, 2L)),
+  identical(sort(regulatory_toy_results$memberships[regulatory_group == "Enhancer proximal", start]), c(1L, 2L, 3L)),
+  identical(regulatory_toy_results$memberships[regulatory_group == "Neither", start], 6L),
+  regulatory_toy_results$coverage$both_proximal == 1L,
+  regulatory_toy_results$coverage$unclassified == 2L)
+
 if (!"--unit" %in% commandArgs(trailingOnly = TRUE)) {
   data <- load_age_data(input_dir, age_cache, age_summary_path, cache_dir)
+  regulatory <- run_regulatory_variant_age_plots(data, export = FALSE)
+  check_pairs(regulatory$figures)
+  for (figure in regulatory$figures) invisible(ggplot_build(figure$plot))
+  membership <- regulatory$regulatory_data$memberships
+  stopifnot(!anyDuplicated(membership[, .(file, chr, start, end, alleles, regulatory_group)]),
+    nrow(regulatory$summary$age_distributions) == 9L)
+  rc <- regulatory$summary$coverage
+  stopifnot(all(rc$age_matched == rc$promoter_proximal + rc$enhancer_proximal - rc$both_proximal + rc$neither + rc$unclassified),
+    sum(regulatory$summary$age_distributions$n_unique_variants) == nrow(membership))
+  # Independently reconcile proximal variants directly from raw records and the age-matched union.
+  for (filename in data$retained) for (element in c("pro_dist", "enh_dist")) {
+    label <- if (element == "pro_dist") "Promoter proximal" else "Enhancer proximal"
+    raw <- data$raw[[filename]]
+    keys <- c("file", "chr", "start", "end", "alleles")
+    expected <- unique(raw[is.finite(get(element)) & abs(get(element)) <= 500, ..keys])
+    expected <- merge(expected, data$matched[file == filename, ..keys], by = keys)
+    actual <- membership[file == filename & regulatory_group == label, ..keys]
+    stopifnot(nrow(fsetdiff(expected, actual)) == 0L, nrow(fsetdiff(actual, expected)) == 0L)
+  }
+  distances <- run_age_stratified_tss_plots(data, export = FALSE)
+  for (figure in distances$figures) invisible(ggplot_build(figure$plot))
+  stopifnot(!anyDuplicated(distances$tss_data[, .(file, chr, start, end, alleles)]),
+    nrow(distances$tss_data) == 38124L + 25837L + 5428L,
+    sum(distances$summary$distance_distributions$n_unique_variants) == nrow(distances$tss_data))
+  # Tissue duplication must not weight a gene twice; absolute distance is averaged before plotting.
+  toy_data <- list(retained = "toy", raw = list(toy = data.table(file = "toy", chr = "chr1",
+    start = 0L, end = 1L, alleles = "AC", gene = c("a", "a", "b"), tss_dist = c(-100, -100, 900))),
+    matched = data.table(file = "toy", chr = "chr1", start = 0L, end = 1L, alleles = "AC",
+      age_median_joint_generations = 1000))
+  stopifnot(make_mean_tss_data(toy_data)$mean_abs_tss_dist_bp == 500,
+    make_mean_tss_data(toy_data)$n_tss_associations == 2L)
+  reference_distances <- data$raw[["heqtls_all_fm.tsv"]][is.finite(tss_dist),
+    .(abs_distance = abs(tss_dist)), by = .(file, chr, start, end, alleles, gene)]
+  reference_distances <- unique(reference_distances)[, .(expected_mean = mean(abs_distance)),
+    by = .(file, chr, start, end, alleles)]
+  reconciled_distances <- merge(reference_distances, distances$tss_data,
+    by = c("file", "chr", "start", "end", "alleles"))
+  stopifnot(nrow(reconciled_distances) == 25837L,
+    all(reconciled_distances$expected_mean == reconciled_distances$mean_abs_tss_dist_bp))
+  stopifnot(identical(as.character(cut(c(999, 1000, 9999, 10000), c(0, 1000, 10000, Inf),
+    labels = c("young", "middle", "old"), right = FALSE)), c("young", "middle", "middle", "old")))
   ref <- data.table(file = c("hgwas_all_fm.tsv", "heqtls_all_fm.tsv", "henloc.tsv"),
       expected_n = c(38124L, 29342L, 6397L),
       expected_median = c(2806.3, 33133.35, 34269.5))
@@ -90,6 +145,21 @@ if (!"--unit" %in% commandArgs(trailingOnly = TRUE)) {
   no_baseline <- run_variant_age_plots(data, c(0, 2.27), include_unstratified = FALSE, export = FALSE)
   stopifnot(length(no_baseline$figures) == 4L)
   joint <- run_joint_variant_age_plots(data, export = FALSE)
+  tss_only <- run_tss_variant_age_plots(data, export = FALSE)
+  check_pairs(tss_only$figures)
+  for (figure in tss_only$figures) invisible(ggplot_build(figure$plot))
+  stopifnot(nrow(fsetdiff(tss_only$tss_data, joint$tss_data[, !"phylop_bin"])) == 0L,
+    nrow(fsetdiff(joint$tss_data[, !"phylop_bin"], tss_only$tss_data)) == 0L,
+    nrow(tss_only$summary$age_distributions) == 9L)
+  # Pooling phyloP must include scoreless variants and agree with direct age summaries.
+  reference <- tss_only$tss_data[, .(expected_n = .N,
+    expected_median = median(age_median_joint_generations)), by = .(variant_set, distance_bin)]
+  actual <- copy(tss_only$summary$age_distributions)
+  setnames(actual, "group_label", "variant_set")
+  compared <- merge(reference, actual, by = c("variant_set", "distance_bin"))
+  stopifnot(nrow(compared) == 9L, all(compared$expected_n == compared$n_unique_variants),
+    all(compared$expected_median == compared$median_age_generations),
+    sum(!is.finite(tss_only$tss_data$phylop)) > 0L)
   check_pairs(joint$figures)
   for (figure in joint$figures) invisible(ggplot_build(figure$plot))
   # All linear figures, including joint strata, use the full untruncated age range.

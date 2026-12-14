@@ -1,0 +1,4 @@
+hg38ToBosTau9	hg38ToBosTau9.over.chain.gz	https://hgdownload.soe.ucsc.edu/goldenPath/hg38/liftOver/hg38ToBosTau9.over.chain.gz
+hg38ToSusScr11	hg38ToSusScr11.over.chain.gz	https://hgdownload.soe.ucsc.edu/goldenPath/hg38/liftOver/hg38ToSusScr11.over.chain.gz
+bosTau9ToHg38	bosTau9ToHg38.over.chain.gz	https://hgdownload.soe.ucsc.edu/goldenPath/bosTau9/liftOver/bosTau9ToHg38.over.chain.gz
+susScr11ToHg38	susScr11ToHg38.over.chain.gz	https://hgdownload.soe.ucsc.edu/goldenPath/susScr11/liftOver/susScr11ToHg38.over.chain.gz

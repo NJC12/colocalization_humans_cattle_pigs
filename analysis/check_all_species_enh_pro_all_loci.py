@@ -108,8 +108,12 @@ def final():
     outputs=[o for cell in codes for o in cell.outputs]
     assert not any(o.output_type=='error' for o in outputs)
     figures=sum('image/png' in o.get('data',{}) for o in outputs)
-    assert figures==3,figures
-    for stem in ['density_plots/phylop_split_density','density_plots/phylop_split_density_full_range','phylop_ecdf']:
+    assert figures==7,figures
+    for stem in ['density_plots/phylop_split_density','density_plots/phylop_split_density_full_range','phylop_ecdf',
+                 'human_eqtl_age_coloc/colocalizing_fraction_by_age',
+                 'human_eqtl_age_coloc_5kb/colocalizing_fraction_by_age',
+                 'human_eqtl_age_coloc_10bins/colocalizing_fraction_by_age',
+                 'human_eqtl_age_coloc_5kb_10bins/colocalizing_fraction_by_age']:
         for ext in ['png','pdf']:
             assert (result/f'{stem}.{ext}').stat().st_size>1000
     audit=dict(status='passed',executed_code_cells=len(codes),embedded_figures=figures,
@@ -126,11 +130,15 @@ def render():
     output=a.OUT/'visual_qa';output.mkdir(exist_ok=True)
     for name,stem in [('split_density','density_plots/phylop_split_density'),
                       ('split_density_full_range','density_plots/phylop_split_density_full_range'),
-                      ('ecdf','phylop_ecdf')]:
+                      ('ecdf','phylop_ecdf'),
+                      ('human_eqtl_age_coloc','human_eqtl_age_coloc/colocalizing_fraction_by_age'),
+                      ('human_eqtl_age_coloc_5kb','human_eqtl_age_coloc_5kb/colocalizing_fraction_by_age'),
+                      ('human_eqtl_age_coloc_10bins','human_eqtl_age_coloc_10bins/colocalizing_fraction_by_age'),
+                      ('human_eqtl_age_coloc_5kb_10bins','human_eqtl_age_coloc_5kb_10bins/colocalizing_fraction_by_age')]:
         source=a.OUT/'results'/f'{stem}.pdf'
         subprocess.run(['/opt/homebrew/bin/pdftoppm','-png','-singlefile','-r','150',
                         str(source),str(output/name)],check=True)
-    print('Rendered all three PDFs for visual inspection')
+    print('Rendered all seven PDFs for visual inspection')
 
 
 if __name__=='__main__':

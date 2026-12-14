@@ -19,6 +19,7 @@ files=['analysis/all_species_enh_pro_all_loci.py','analysis/build_all_species_en
        'analysis/extract_all_species_enh_pro_all_loci.sbatch','analysis/check_all_species_enh_pro_all_loci.py',
        'analysis/transfer_all_loci_results.py','analysis/all_loci_transfer_server.py',
        'analysis/archive_all_species_enh_pro_all_loci.py',
+       'analysis/human_eqtl_age_coloc.py','analysis/check_human_eqtl_age_coloc.py',
        'analysis/cleanup_all_loci_transfer.py',
        'figures_and_tables/all_species_enh_pro_all_loci.ipynb','analysis/all_species_enh_pro_requirements.txt']
 hashes={}
